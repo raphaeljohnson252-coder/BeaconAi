@@ -4,7 +4,10 @@ import type { User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   BarChart3,
+  Check,
+  Copy,
   CornerUpLeft,
+  ExternalLink,
   Eye,
   Link2,
   LogOut,
@@ -25,6 +28,7 @@ import {
   auth,
   clearGmailAccessToken,
   db,
+  FIREBASE_PROJECT_ID,
   getGmailAccessToken,
   handleFirestoreError,
   OperationType,
@@ -122,6 +126,8 @@ function WorkspaceApp() {
   const [repliesByEmailId, setRepliesByEmailId] = useState<Record<string, EmailReply[]>>({});
   const [syncingReplies, setSyncingReplies] = useState(false);
   const [connectingGmail, setConnectingGmail] = useState(false);
+  const [gmailAccessHelpOpen, setGmailAccessHelpOpen] = useState(false);
+  const [copiedHelpEmail, setCopiedHelpEmail] = useState(false);
 
   const seenEventIdsRef = useRef<Set<string> | null>(null);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
@@ -434,12 +440,15 @@ function WorkspaceApp() {
     setRuntimeError(null);
     try {
       const { accessToken } = await signInWithGoogleAndGmail(true);
-      if (!accessToken) {
-        setRuntimeError('Gmail permission was not granted. Please allow Gmail read access to track replies.');
+      if (accessToken) {
+        setGmailAccessHelpOpen(false);
+      } else {
+        setGmailAccessHelpOpen(true);
       }
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
-      if (code !== 'auth/popup-closed-by-user') {
+      setGmailAccessHelpOpen(true);
+      if (code !== 'auth/popup-closed-by-user' && code !== 'auth/cancelled-popup-request') {
         setRuntimeError(err instanceof Error ? err.message : 'Unable to connect Gmail.');
       }
     } finally {
@@ -828,6 +837,82 @@ function WorkspaceApp() {
               className="mb-6 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 rounded-md px-4 py-3 text-xs font-medium text-red-800 dark:text-red-300"
             >
               {runtimeError}
+            </div>
+          )}
+
+          {gmailAccessHelpOpen && !gmailToken && (
+            <div
+              role="region"
+              aria-label="Gmail connection help"
+              className="mb-6 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 rounded-lg p-4 text-xs text-amber-950 dark:text-amber-100 space-y-2.5"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div>
+                  <p className="font-semibold text-sm text-amber-950 dark:text-amber-100">
+                    Saw “Access blocked (Error 403)” when connecting Gmail?
+                  </p>
+                  <p className="mt-1 text-amber-900/90 dark:text-amber-200/90 leading-relaxed">
+                    Google requires any Gmail account using reply tracking to be listed under{' '}
+                    <span className="font-semibold">Test users</span> while the app is in testing mode. Ask the
+                    project owner to add your Gmail address once (takes 20 seconds):
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setGmailAccessHelpOpen(false)}
+                  aria-label="Dismiss Gmail help"
+                  className="p-1 text-amber-700 dark:text-amber-300 hover:text-amber-950 dark:hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <ol className="list-decimal list-inside space-y-1 text-amber-900 dark:text-amber-200/95">
+                <li>
+                  Open Google Cloud <span className="font-semibold">Audience → Test users</span> using the button below.
+                </li>
+                <li>
+                  Click <span className="font-semibold">+ Add users</span>, paste the Gmail address(es) you want to
+                  connect (up to 100 team members), and click <span className="font-semibold">Save</span>.
+                </li>
+                <li>
+                  Return here and click <span className="font-semibold">Connect Gmail Replies</span> again.
+                </li>
+              </ol>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
+                <a
+                  href={`https://console.cloud.google.com/auth/audience?project=${FIREBASE_PROJECT_ID}`}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-amber-700 hover:bg-amber-800 dark:bg-amber-600 dark:hover:bg-amber-500 rounded-md transition-colors whitespace-nowrap"
+                >
+                  Open Google Cloud Test Users
+                  <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+                {user.email && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void navigator.clipboard.writeText(user.email || '');
+                      setCopiedHelpEmail(true);
+                      window.setTimeout(() => setCopiedHelpEmail(false), 2000);
+                    }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-950 dark:text-amber-100 bg-white dark:bg-slate-900 border border-amber-300 dark:border-amber-700 hover:bg-amber-100/70 dark:hover:bg-slate-800 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                  >
+                    {copiedHelpEmail ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                    {copiedHelpEmail ? 'Copied email' : `Copy ${user.email}`}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  disabled={connectingGmail}
+                  onClick={() => void handleConnectGmail()}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-950 dark:text-amber-100 bg-amber-100/80 dark:bg-amber-900/50 hover:bg-amber-200/80 dark:hover:bg-amber-900 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+                >
+                  Try Connect Gmail again
+                </button>
+              </div>
             </div>
           )}
 

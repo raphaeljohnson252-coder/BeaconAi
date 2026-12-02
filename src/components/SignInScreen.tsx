@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { Moon, Sun } from 'lucide-react';
-import { signInWithGoogleAndGmail } from '../firebase';
+import { signInWithGoogleBasic } from '../firebase';
 import { BrandLogo } from './BrandLogo';
 
 interface SignInScreenProps {
@@ -16,7 +16,7 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
     setSigningIn(true);
     setError(null);
     try {
-      await signInWithGoogleAndGmail();
+      await signInWithGoogleBasic();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/unauthorized-domain') {

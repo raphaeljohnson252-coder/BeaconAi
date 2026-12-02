@@ -4,6 +4,7 @@ import type { User } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../firebase-applet-config.json';
 
+export const FIREBASE_PROJECT_ID = firebaseConfig.projectId;
 export const GMAIL_SCOPES = ['https://www.googleapis.com/auth/gmail.readonly'] as const;
 
 const app = initializeApp(firebaseConfig);
@@ -40,6 +41,13 @@ export function subscribeGmailAccessToken(listener: (token: string | null) => vo
   return () => {
     tokenListeners.delete(listener);
   };
+}
+
+// Standard Google Sign-In without restricted Gmail scopes so any team member can sign in immediately
+export async function signInWithGoogleBasic(): Promise<User> {
+  const basicProvider = new GoogleAuthProvider();
+  const result = await signInWithPopup(auth, basicProvider);
+  return result.user;
 }
 
 export async function signInWithGoogleAndGmail(
