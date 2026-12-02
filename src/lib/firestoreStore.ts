@@ -460,6 +460,24 @@ export async function syncActiveConnectorSnapshots(
       const snap = await getDoc(ref);
       const next = buildSnapshotPayload(uid, key.id, payload);
       if (snap.exists()) {
+        const cur = snap.data();
+        const curDigest = JSON.stringify({
+          totalTracked: cur.totalTracked ?? 0,
+          openedEmails: cur.openedEmails ?? 0,
+          totalViews: cur.totalViews ?? 0,
+          totalClicks: cur.totalClicks ?? 0,
+          recentEmails: Array.isArray(cur.recentEmails) ? cur.recentEmails : [],
+        });
+        const nextDigest = JSON.stringify({
+          totalTracked: next.totalTracked,
+          openedEmails: next.openedEmails,
+          totalViews: next.totalViews,
+          totalClicks: next.totalClicks,
+          recentEmails: next.recentEmails,
+        });
+        if (curDigest === nextDigest) {
+          continue;
+        }
         await updateDoc(ref, {
           totalTracked: next.totalTracked,
           openedEmails: next.openedEmails,

@@ -143,8 +143,17 @@ interface CommitWrite {
   exists?: boolean;
 }
 
-async function fsCommit(writes: CommitWrite[]): Promise<boolean> {
-  if (!FB_CONFIG.projectId || !FB_CONFIG.apiKey) return false;
+interface CommitResult {
+  ok: boolean;
+  status: number;
+  errorStatus?: string;
+  message?: string;
+}
+
+async function fsCommit(writes: CommitWrite[]): Promise<CommitResult> {
+  if (!FB_CONFIG.projectId || !FB_CONFIG.apiKey) {
+    return { ok: false, status: 500, message: 'Firebase configuration is missing.' };
+  }
   const url = `${REST_BASE_URL}:commit?key=${encodeURIComponent(FB_CONFIG.apiKey)}`;
   const body = {
     writes: writes.map((w) => {
@@ -177,10 +186,19 @@ async function fsCommit(writes: CommitWrite[]): Promise<boolean> {
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => '');
+    let errorStatus: string | undefined;
+    let message: string | undefined;
+    try {
+      const parsed = JSON.parse(errText) as { error?: { status?: string; message?: string } };
+      errorStatus = parsed?.error?.status;
+      message = parsed?.error?.message;
+    } catch {
+      // Non-JSON response body
+    }
     console.error(`Firestore commit failed (${res.status}):`, errText);
-    return false;
+    return { ok: false, status: res.status, errorStatus, message };
   }
-  return true;
+  return { ok: true, status: res.status };
 }
 
 // =========================================================================
@@ -322,7 +340,10 @@ interface VerifiedConnectorKey {
   ownerUid: string;
 }
 
-async function resolveConnectorKey(req: Request): Promise<VerifiedConnectorKey | null> {
+async function resolveConnectorKey(
+  req: Request,
+  options: { touchLastUsed?: boolean } = {}
+): Promise<VerifiedConnectorKey | null> {
   const authHeader = req.headers.authorization;
   const apiKeyHeader = req.headers['x-api-key'];
   let candidate = '';
@@ -343,16 +364,22 @@ async function resolveConnectorKey(req: Request): Promise<VerifiedConnectorKey |
     return null;
   }
 
-  // Update lastUsedAt timestamp best-effort
-  void fsCommit([
-    {
-      docPath: `connectorKeys/${keyHash}`,
-      fields: {},
-      updateMask: ['lastUsedAt'],
-      serverTimestampFields: ['lastUsedAt'],
-      exists: true,
-    },
-  ]);
+  // Throttle lastUsedAt writes to at most once per hour (never write on read-only stats queries)
+  if (options.touchLastUsed) {
+    const lastUsedMs = typeof keyDoc.lastUsedAt === 'string' ? Date.parse(keyDoc.lastUsedAt) : 0;
+    const staleMs = 60 * 60 * 1000;
+    if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs > staleMs) {
+      void fsCommit([
+        {
+          docPath: `connectorKeys/${keyHash}`,
+          fields: {},
+          updateMask: ['lastUsedAt'],
+          serverTimestampFields: ['lastUsedAt'],
+          exists: true,
+        },
+      ]);
+    }
+  }
 
   return { keyHash, ownerUid: keyDoc.ownerUid };
 }
@@ -741,7 +768,7 @@ export function createTrackingApp(): Express {
 
   // 4. MUSE AI CREATE TRACKER ENDPOINT (Per-User Isolated via Hashed API Key)
   app.post('/api/connect/create-tracker', async (req: Request, res: Response) => {
-    const auth = await resolveConnectorKey(req);
+    const auth = await resolveConnectorKey(req, { touchLastUsed: true });
     if (!auth) {
       res.status(401).json({ error: 'Invalid or revoked API key. Generate a personal key in Muse AI Connect.' });
       return;
@@ -843,8 +870,16 @@ export function createTrackingApp(): Express {
       })),
     ];
 
-    const ok = await fsCommit(writes);
-    if (!ok) {
+    const commitResult = await fsCommit(writes);
+    if (!commitResult.ok) {
+      if (commitResult.status === 429 || commitResult.errorStatus === 'RESOURCE_EXHAUSTED') {
+        res.status(429).json({
+          error:
+            'Firestore daily free-tier write quota exceeded. Quota resets daily at 00:00 Pacific Time (08:00 WAT). Wait for reset or upgrade to a standard Firestore database.',
+          code: 'RESOURCE_EXHAUSTED',
+        });
+        return;
+      }
       res.status(500).json({ error: 'Failed to persist tracker to database.' });
       return;
     }

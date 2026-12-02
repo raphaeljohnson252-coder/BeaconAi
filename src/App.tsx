@@ -415,7 +415,11 @@ function WorkspaceApp() {
         user.email,
         allEmailDocsRef.current
       );
-      setRepliesByEmailId(matched);
+      setRepliesByEmailId((prev) => {
+        const prevKey = JSON.stringify(prev);
+        const nextKey = JSON.stringify(matched);
+        return prevKey === nextKey ? prev : matched;
+      });
     } catch (err) {
       if (err instanceof GmailTokenExpiredError) {
         clearGmailAccessToken();
@@ -523,19 +527,39 @@ function WorkspaceApp() {
     showLiveAlert(priority);
   }, [dashboardData.recentActivity, loadingData, showLiveAlert, user]);
 
-  // Keep active Muse AI connector stats snapshots synced with dashboard metrics
+  // Keep active Muse AI connector stats snapshots synced only when tracked metrics actually change
   const activeKeyHashesKey = useMemo(
     () => apiKeys.filter((k) => !k.revoked).map((k) => k.id).join(','),
     [apiKeys]
   );
 
+  const snapshotSyncDigest = useMemo(() => {
+    if (!activeKeyHashesKey) return '';
+    return JSON.stringify({
+      keys: activeKeyHashesKey,
+      t: dashboardData.metrics.totalTracked,
+      o: dashboardData.metrics.openedEmails,
+      v: dashboardData.metrics.totalViews,
+      c: dashboardData.metrics.totalClicks,
+      r: dashboardData.emails.slice(0, 50).map((e) => [e.id, e.status, e.validOpenCount, e.totalClickCount]),
+    });
+  }, [activeKeyHashesKey, dashboardData]);
+
+  const lastSyncedSnapshotDigestRef = useRef<string>('');
+  const apiKeysRef = useRef<ApiKeySummary[]>(apiKeys);
+  apiKeysRef.current = apiKeys;
+  const dashboardDataRef = useRef(dashboardData);
+  dashboardDataRef.current = dashboardData;
+
   useEffect(() => {
-    if (!user || loadingData || !activeKeyHashesKey) return;
+    if (!user || loadingData || !snapshotSyncDigest) return;
+    if (lastSyncedSnapshotDigestRef.current === snapshotSyncDigest) return;
     const timer = window.setTimeout(() => {
-      void syncActiveConnectorSnapshots(user.uid, apiKeys, dashboardData);
-    }, 600);
+      lastSyncedSnapshotDigestRef.current = snapshotSyncDigest;
+      void syncActiveConnectorSnapshots(user.uid, apiKeysRef.current, dashboardDataRef.current);
+    }, 4000);
     return () => window.clearTimeout(timer);
-  }, [user, loadingData, activeKeyHashesKey, apiKeys, dashboardData]);
+  }, [user, loadingData, snapshotSyncDigest]);
 
   const primaryActiveKeyHash = useMemo(
     () => apiKeys.find((k) => !k.revoked)?.id || '',
