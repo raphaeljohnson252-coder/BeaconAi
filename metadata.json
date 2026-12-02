@@ -1,0 +1,8 @@
+{
+  "name": "BeaconMail",
+  "description": "Email open and link click tracker with 1x1 tracking pixels, REST API connectors, and live analytics built for Muse AI workflows.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
