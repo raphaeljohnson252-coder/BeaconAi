@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { signInWithPopup } from 'firebase/auth';
 import { Moon, Sun } from 'lucide-react';
 import { auth, googleProvider } from '../firebase';
+import { BrandLogo } from './BrandLogo';
 
 interface SignInScreenProps {
   isDark: boolean;
@@ -34,20 +35,7 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
   return (
     <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
       <header className="h-14 px-6 lg:px-10 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-8">
-        <div className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0">
-          <svg
-            width="20"
-            height="20"
-            viewBox="0 0 24 24"
-            fill="none"
-            aria-hidden="true"
-            className="text-blue-700 dark:text-blue-500 shrink-0"
-          >
-            <rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" strokeWidth="2" />
-            <path d="M3.5 6.5L12 13L20.5 6.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-          </svg>
-          BeaconMail
-        </div>
+        <BrandLogo size="md" />
 
         <button
           type="button"

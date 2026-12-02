@@ -38,6 +38,7 @@ import type { StoredEmailDoc, StoredEventDoc, UserProfileRecord } from './lib/fi
 import { playNotificationChime } from './lib/sound';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInScreen } from './components/SignInScreen';
+import { BrandLogo } from './components/BrandLogo';
 import { OverviewView } from './components/OverviewView';
 import { TrackedEmailsView } from './components/TrackedEmailsView';
 import { CreateTrackerView } from './components/CreateTrackerView';
@@ -470,20 +471,10 @@ function WorkspaceApp() {
           <button
             type="button"
             onClick={() => handleNavigate('overview')}
-            className="inline-flex items-center gap-2.5 font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer"
+            className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer focus:outline-none"
+            aria-label="BeaconMail home"
           >
-            <svg
-              width="20"
-              height="20"
-              viewBox="0 0 24 24"
-              fill="none"
-              aria-hidden="true"
-              className="text-blue-700 dark:text-blue-500 shrink-0"
-            >
-              <rect x="2" y="4" width="20" height="16" rx="3" stroke="currentColor" strokeWidth="2" />
-              <path d="M3.5 6.5L12 13L20.5 6.5" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-            BeaconMail
+            <BrandLogo size="md" />
           </button>
         </div>
 
@@ -530,9 +521,7 @@ function WorkspaceApp() {
             onClick={(e) => e.stopPropagation()}
           >
             <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
-              <span className="font-display text-lg font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap">
-                BeaconMail
-              </span>
+              <BrandLogo size="md" />
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
