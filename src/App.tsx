@@ -1,23 +1,43 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { onAuthStateChanged, signOut } from 'firebase/auth';
+import type { User } from 'firebase/auth';
+import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   BarChart3,
   Eye,
   Link2,
+  LogOut,
   Mail,
   Menu,
   Moon,
   MousePointerClick,
   Plug,
   Plus,
-  RefreshCw,
   Sun,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import type { ActivityItem, DashboardPayload } from './types';
-import { deleteTracker, fetchDashboard, triggerTestOpen } from './lib/api';
+import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import type { ActivityItem, ApiKeySummary, AppConfig } from './types';
+import { fetchServerInfo, triggerTestOpen } from './lib/api';
+import {
+  assembleDashboardPayload,
+  createBatchUserTrackers,
+  createUserTracker,
+  deleteUserTracker,
+  downloadEmailsCsv,
+  ensureUserProfile,
+  generateUserConnectorKey,
+  revokeUserConnectorKey,
+  saveUserConfig,
+  syncActiveConnectorSnapshots,
+  timestampToIso,
+} from './lib/firestoreStore';
+import type { StoredEmailDoc, StoredEventDoc, UserProfileRecord } from './lib/firestoreStore';
 import { playNotificationChime } from './lib/sound';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { SignInScreen } from './components/SignInScreen';
 import { OverviewView } from './components/OverviewView';
 import { TrackedEmailsView } from './components/TrackedEmailsView';
 import { CreateTrackerView } from './components/CreateTrackerView';
@@ -51,20 +71,29 @@ function getInitialSoundEnabled(): boolean {
   }
 }
 
-export default function App() {
+function WorkspaceApp() {
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+
   const [activeTab, setActiveTab] = useState<NavTab>('overview');
-  const [data, setData] = useState<DashboardPayload | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [detectedBaseUrl, setDetectedBaseUrl] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
+  );
+  const [profile, setProfile] = useState<UserProfileRecord | null>(null);
+  const [userEmails, setUserEmails] = useState<StoredEmailDoc[]>([]);
+  const [museEmails, setMuseEmails] = useState<StoredEmailDoc[]>([]);
+  const [events, setEvents] = useState<StoredEventDoc[]>([]);
+  const [apiKeys, setApiKeys] = useState<ApiKeySummary[]>([]);
+  const [loadingData, setLoadingData] = useState(true);
+  const [runtimeError, setRuntimeError] = useState<string | null>(null);
+
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(getInitialSoundEnabled);
   const [liveToast, setLiveToast] = useState<ActivityItem | null>(null);
 
-  const seenActivityIdsRef = useRef<Set<string> | null>(null);
+  const seenEventIdsRef = useRef<Set<string> | null>(null);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
   const toastTimerRef = useRef<number | null>(null);
 
@@ -73,7 +102,7 @@ export default function App() {
     try {
       localStorage.setItem('beaconmail-sound', soundEnabled ? 'on' : 'off');
     } catch {
-      // Ignore storage failures
+      // Ignore storage errors
     }
   }, [soundEnabled]);
 
@@ -82,9 +111,31 @@ export default function App() {
     try {
       localStorage.setItem('beaconmail-theme', isDark ? 'dark' : 'light');
     } catch {
-      // Ignore storage failures
+      // Ignore storage errors
     }
   }, [isDark]);
+
+  useEffect(() => {
+    void fetchServerInfo().then((info) => setDetectedBaseUrl(info.detectedBaseUrl));
+  }, []);
+
+  useEffect(() => {
+    const unsub = onAuthStateChanged(auth, (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (!nextUser) {
+        setProfile(null);
+        setUserEmails([]);
+        setMuseEmails([]);
+        setEvents([]);
+        setApiKeys([]);
+        setSelectedEmailId(null);
+        seenEventIdsRef.current = null;
+        setLoadingData(false);
+      }
+    });
+    return () => unsub();
+  }, []);
 
   const showLiveAlert = useCallback((event: ActivityItem) => {
     setLiveToast(event);
@@ -100,65 +151,222 @@ export default function App() {
     }
   }, []);
 
-  const loadDashboard = useCallback(
-    async (isManual = false) => {
-      if (isManual) setRefreshing(true);
-      try {
-        const payload = await fetchDashboard();
-        const incomingIds = new Set(payload.recentActivity.map((a) => a.id));
-
-        if (seenActivityIdsRef.current === null) {
-          seenActivityIdsRef.current = incomingIds;
-        } else {
-          const newestUnseen = payload.recentActivity.find(
-            (item) => !seenActivityIdsRef.current!.has(item.id)
-          );
-          for (const id of incomingIds) {
-            seenActivityIdsRef.current.add(id);
-          }
-          if (newestUnseen) {
-            showLiveAlert(newestUnseen);
-          }
-        }
-
-        setData(payload);
-        setError(null);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'Unable to reach tracking server.');
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [showLiveAlert]
-  );
-
+  // Subscribe to real-time user-isolated Firestore collections when signed in
   useEffect(() => {
-    void loadDashboard();
-    const timer = window.setInterval(() => {
-      void loadDashboard(false);
-    }, 10000);
+    if (!authReady || !user) return;
+    let active = true;
+    setLoadingData(true);
+    setRuntimeError(null);
+    seenEventIdsRef.current = null;
+
+    const uid = user.uid;
+    void ensureUserProfile(user)
+      .then((prof) => {
+        if (active) setProfile(prof);
+      })
+      .catch((err) => {
+        if (active) setRuntimeError(err instanceof Error ? err.message : 'Unable to load user profile.');
+      });
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', uid),
+      (snap) => {
+        if (!snap.exists()) return;
+        const d = snap.data();
+        setProfile({
+          uid,
+          email: typeof d.email === 'string' ? d.email : user.email || '',
+          displayName: typeof d.displayName === 'string' ? d.displayName : user.displayName || '',
+          customBaseUrl: typeof d.customBaseUrl === 'string' ? d.customBaseUrl : '',
+          ignoreInitialSeconds: typeof d.ignoreInitialSeconds === 'number' ? d.ignoreInitialSeconds : 5,
+        });
+      },
+      (err) => handleFirestoreError(err, OperationType.GET, `users/${uid}`)
+    );
+
+    const unsubUserEmails = onSnapshot(
+      query(collection(db, 'users', uid, 'emails'), where('ownerUid', '==', uid)),
+      (snap) => {
+        const list: StoredEmailDoc[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            ownerUid: uid,
+            token: String(d.token || ''),
+            recipient: String(d.recipient || ''),
+            recipientName: String(d.recipientName || ''),
+            subject: String(d.subject || ''),
+            campaign: String(d.campaign || 'General Outreach'),
+            notes: String(d.notes || ''),
+            source: (d.source as StoredEmailDoc['source']) || 'dashboard',
+            links: Array.isArray(d.links) ? d.links : [],
+            connectorKeyHash: String(d.connectorKeyHash || ''),
+            createdAt: timestampToIso(d.createdAt),
+            collectionName: 'user-emails',
+          };
+        });
+        setUserEmails(list);
+        setLoadingData(false);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, `users/${uid}/emails`)
+    );
+
+    const unsubMuseEmails = onSnapshot(
+      query(collection(db, 'museTrackers'), where('ownerUid', '==', uid)),
+      (snap) => {
+        const list: StoredEmailDoc[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            ownerUid: uid,
+            token: String(d.token || ''),
+            recipient: String(d.recipient || ''),
+            recipientName: String(d.recipientName || ''),
+            subject: String(d.subject || ''),
+            campaign: String(d.campaign || 'Muse AI Outreach'),
+            notes: String(d.notes || ''),
+            source: 'muse-api',
+            links: Array.isArray(d.links) ? d.links : [],
+            connectorKeyHash: String(d.connectorKeyHash || ''),
+            createdAt: timestampToIso(d.createdAt),
+            collectionName: 'muse-trackers',
+          };
+        });
+        setMuseEmails(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'museTrackers')
+    );
+
+    const unsubEvents = onSnapshot(
+      query(collection(db, 'trackingEvents'), where('ownerUid', '==', uid)),
+      (snap) => {
+        const list: StoredEventDoc[] = snap.docs.map((docSnap) => {
+          const d = docSnap.data();
+          return {
+            id: docSnap.id,
+            ownerUid: uid,
+            emailId: String(d.emailId || ''),
+            token: String(d.token || ''),
+            type: d.type === 'click' ? 'click' : 'open',
+            client: String(d.client || 'Email Client'),
+            device: (d.device as StoredEventDoc['device']) || 'Unknown',
+            isProxy: Boolean(d.isProxy),
+            isSelfPreview: Boolean(d.isSelfPreview),
+            isTest: Boolean(d.isTest),
+            ipHash: String(d.ipHash || ''),
+            linkId: String(d.linkId || ''),
+            linkLabel: String(d.linkLabel || ''),
+            timestamp: timestampToIso(d.timestamp),
+          };
+        });
+        setEvents(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'trackingEvents')
+    );
+
+    const unsubKeys = onSnapshot(
+      query(collection(db, 'connectorKeys'), where('ownerUid', '==', uid)),
+      (snap) => {
+        const list: ApiKeySummary[] = snap.docs
+          .map((docSnap) => {
+            const d = docSnap.data();
+            return {
+              id: docSnap.id,
+              name: String(d.name || 'Muse AI Connector'),
+              prefix: String(d.prefix || 'bm_live_'),
+              createdAt: timestampToIso(d.createdAt),
+              lastUsedAt: d.lastUsedAt ? timestampToIso(d.lastUsedAt) : null,
+              revoked: Boolean(d.revoked),
+            };
+          })
+          .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+        setApiKeys(list);
+      },
+      (err) => handleFirestoreError(err, OperationType.LIST, 'connectorKeys')
+    );
+
     return () => {
-      window.clearInterval(timer);
+      active = false;
+      unsubProfile();
+      unsubUserEmails();
+      unsubMuseEmails();
+      unsubEvents();
+      unsubKeys();
       if (toastTimerRef.current !== null) {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [loadDashboard]);
+  }, [authReady, user]);
+
+  const allEmailDocs = useMemo(() => [...userEmails, ...museEmails], [userEmails, museEmails]);
+
+  const appConfig: AppConfig = useMemo(() => {
+    const customBaseUrl = profile?.customBaseUrl || '';
+    return {
+      detectedBaseUrl,
+      customBaseUrl,
+      effectiveBaseUrl: customBaseUrl || detectedBaseUrl,
+      ignoreInitialSeconds: profile?.ignoreInitialSeconds ?? 5,
+    };
+  }, [detectedBaseUrl, profile]);
+
+  const dashboardData = useMemo(
+    () => assembleDashboardPayload(allEmailDocs, events, appConfig),
+    [allEmailDocs, events, appConfig]
+  );
+
+  // Trigger real-time chime + live toast when a brand-new open/click arrives
+  useEffect(() => {
+    if (!user || loadingData) return;
+    const incomingIds = new Set(dashboardData.recentActivity.map((a) => a.id));
+    if (seenEventIdsRef.current === null) {
+      seenEventIdsRef.current = incomingIds;
+      return;
+    }
+    const newestUnseen = dashboardData.recentActivity.find(
+      (item) => !seenEventIdsRef.current!.has(item.id)
+    );
+    for (const id of incomingIds) {
+      seenEventIdsRef.current.add(id);
+    }
+    if (newestUnseen) {
+      showLiveAlert(newestUnseen);
+    }
+  }, [dashboardData.recentActivity, loadingData, showLiveAlert, user]);
+
+  // Keep active Muse AI connector stats snapshots synced with dashboard metrics
+  const activeKeyHashesKey = useMemo(
+    () => apiKeys.filter((k) => !k.revoked).map((k) => k.id).join(','),
+    [apiKeys]
+  );
+
+  useEffect(() => {
+    if (!user || loadingData || !activeKeyHashesKey) return;
+    const timer = window.setTimeout(() => {
+      void syncActiveConnectorSnapshots(user.uid, apiKeys, dashboardData);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [user, loadingData, activeKeyHashesKey, apiKeys, dashboardData]);
+
+  const primaryActiveKeyHash = useMemo(
+    () => apiKeys.find((k) => !k.revoked)?.id || '',
+    [apiKeys]
+  );
 
   const selectedEmail = useMemo(() => {
-    if (!selectedEmailId || !data) return null;
-    return data.emails.find((e) => e.id === selectedEmailId) || null;
-  }, [selectedEmailId, data]);
+    if (!selectedEmailId) return null;
+    return dashboardData.emails.find((e) => e.id === selectedEmailId) || null;
+  }, [selectedEmailId, dashboardData.emails]);
+
+  async function handleDeleteEmail(id: string) {
+    if (!user) return;
+    const docRecord = allEmailDocs.find((e) => e.id === id);
+    if (!docRecord) return;
+    await deleteUserTracker(user.uid, docRecord);
+  }
 
   async function handleTestOpen(token: string) {
     await triggerTestOpen(token);
-    await loadDashboard(false);
-  }
-
-  async function handleDeleteEmail(id: string) {
-    await deleteTracker(id);
-    await loadDashboard(false);
   }
 
   function handleToggleSound() {
@@ -169,31 +377,39 @@ export default function App() {
     }
   }
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Overview';
-
   function handleNavigate(tab: NavTab) {
     setActiveTab(tab);
     setMobileMenuOpen(false);
   }
 
+  if (!authReady) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-[#F8FAFC] dark:bg-[#0B1120]">
+        <div className="text-xs font-mono text-slate-500 dark:text-slate-400">Loading workspace...</div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <SignInScreen isDark={isDark} onToggleDark={() => setIsDark((prev) => !prev)} />;
+  }
+
+  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Overview';
+
   const SidebarPreferences = (
     <div className="px-4 py-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
-      <div className="flex items-center justify-between gap-2">
-        <button
-          type="button"
-          onClick={() => setIsDark((prev) => !prev)}
-          aria-pressed={isDark}
-          className="flex-1 inline-flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
-        >
-          <span className="inline-flex items-center gap-2">
-            {isDark ? <Moon className="w-3.5 h-3.5 text-blue-400" /> : <Sun className="w-3.5 h-3.5 text-amber-600" />}
-            {isDark ? 'Dark mode' : 'Light mode'}
-          </span>
-          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
-            {isDark ? 'On' : 'Off'}
-          </span>
-        </button>
-      </div>
+      <button
+        type="button"
+        onClick={() => setIsDark((prev) => !prev)}
+        aria-pressed={isDark}
+        className="w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+      >
+        <span className="inline-flex items-center gap-2">
+          {isDark ? <Moon className="w-3.5 h-3.5 text-blue-400" /> : <Sun className="w-3.5 h-3.5 text-amber-600" />}
+          {isDark ? 'Dark mode' : 'Light mode'}
+        </span>
+        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">{isDark ? 'On' : 'Off'}</span>
+      </button>
 
       <div className="flex items-center gap-1.5">
         <button
@@ -225,16 +441,22 @@ export default function App() {
         </button>
       </div>
 
-      <div className="pt-1 flex items-center justify-between text-[11px] text-slate-500 dark:text-slate-400">
-        <span>Auto-sync 10s</span>
+      {/* Signed-in user account footer */}
+      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+        <div className="min-w-0">
+          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+            {profile?.displayName || user.displayName || 'Workspace'}
+          </p>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</p>
+        </div>
         <button
           type="button"
-          onClick={() => loadDashboard(true)}
-          disabled={refreshing}
-          className="inline-flex items-center gap-1 font-medium text-slate-700 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+          onClick={() => void signOut(auth)}
+          title="Sign out"
+          aria-label="Sign out"
+          className="p-2 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white hover:bg-slate-100 dark:hover:bg-slate-800 rounded-md transition-colors shrink-0 cursor-pointer"
         >
-          <RefreshCw className={`w-3 h-3 ${refreshing ? 'animate-spin' : ''}`} />
-          {refreshing ? 'Syncing' : 'Refresh'}
+          <LogOut className="w-3.5 h-3.5" />
         </button>
       </div>
     </div>
@@ -242,7 +464,7 @@ export default function App() {
 
   return (
     <div className="min-h-screen flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 transition-colors duration-150">
-      {/* Desktop Sidebar (248px) */}
+      {/* Desktop Sidebar */}
       <aside className="hidden lg:flex lg:flex-col lg:w-62 lg:fixed lg:inset-y-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
         <div className="h-14 px-5 flex items-center border-b border-slate-200 dark:border-slate-800">
           <button
@@ -284,9 +506,9 @@ export default function App() {
                   <Icon className="w-4 h-4 shrink-0" />
                   {item.label}
                 </span>
-                {item.id === 'emails' && data && data.metrics.totalTracked > 0 && (
+                {item.id === 'emails' && dashboardData.metrics.totalTracked > 0 && (
                   <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {data.metrics.totalTracked}
+                    {dashboardData.metrics.totalTracked}
                   </span>
                 )}
               </button>
@@ -297,7 +519,7 @@ export default function App() {
         {SidebarPreferences}
       </aside>
 
-      {/* Mobile Sidebar Overlay */}
+      {/* Mobile Sidebar */}
       {mobileMenuOpen && (
         <div
           className="fixed inset-0 z-40 lg:hidden bg-slate-950/50 backdrop-blur-[1px]"
@@ -348,7 +570,6 @@ export default function App() {
 
       {/* Main Viewport */}
       <div className="flex-1 lg:pl-62 flex flex-col min-w-0">
-        {/* Top Bar Contract: Breadcrumb trail left, 1 primary CTA right */}
         <header className="h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
@@ -366,9 +587,7 @@ export default function App() {
               <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">
                 /
               </span>
-              <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                {activeNavLabel}
-              </h1>
+              <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeNavLabel}</h1>
             </nav>
           </div>
 
@@ -384,69 +603,71 @@ export default function App() {
           </div>
         </header>
 
-        {/* Main Content */}
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
-          {error && (
+          {runtimeError && (
             <div
               role="alert"
-              className="mb-6 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 rounded-md px-4 py-3 text-xs font-medium text-red-800 dark:text-red-300 flex items-center justify-between gap-4"
+              className="mb-6 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 rounded-md px-4 py-3 text-xs font-medium text-red-800 dark:text-red-300"
             >
-              <span>{error}</span>
-              <button
-                type="button"
-                onClick={() => loadDashboard(true)}
-                className="underline font-semibold whitespace-nowrap cursor-pointer"
-              >
-                Retry
-              </button>
+              {runtimeError}
             </div>
           )}
 
-          {loading && !data ? (
+          {loadingData ? (
             <div className="space-y-6" aria-label="Loading dashboard">
               <div className="h-28 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg animate-pulse" />
               <div className="h-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg animate-pulse" />
             </div>
-          ) : data ? (
+          ) : (
             <>
               {activeTab === 'overview' && (
                 <OverviewView
-                  data={data}
+                  data={dashboardData}
                   onNavigate={handleNavigate}
                   onSelectEmail={(id) => setSelectedEmailId(id)}
+                  onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
                 />
               )}
               {activeTab === 'emails' && (
                 <TrackedEmailsView
-                  emails={data.emails}
-                  campaigns={data.campaigns}
+                  emails={dashboardData.emails}
+                  campaigns={dashboardData.campaigns}
                   onSelectEmail={(id) => setSelectedEmailId(id)}
                   onNavigateCreate={() => handleNavigate('create')}
                   onTestOpen={handleTestOpen}
+                  onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
                 />
               )}
               {activeTab === 'create' && (
                 <CreateTrackerView
-                  onCreated={() => loadDashboard(false)}
+                  onCreateSingle={(input) =>
+                    createUserTracker(user.uid, input, appConfig, primaryActiveKeyHash)
+                  }
+                  onCreateBatch={(input) =>
+                    createBatchUserTrackers(user.uid, input, appConfig, primaryActiveKeyHash)
+                  }
                   onTestOpen={handleTestOpen}
                   onOpenDetail={(id) => setSelectedEmailId(id)}
                 />
               )}
               {activeTab === 'muse' && (
                 <MuseConnectView
-                  config={data.config}
-                  onConfigUpdated={() => loadDashboard(false)}
+                  config={appConfig}
+                  keys={apiKeys}
+                  onSaveConfig={(cfg) => saveUserConfig(user.uid, cfg)}
+                  onGenerateKey={(name) => generateUserConnectorKey(user.uid, name, dashboardData)}
+                  onRevokeKey={(keyHash) => revokeUserConnectorKey(keyHash)}
                 />
               )}
               {activeTab === 'links' && (
                 <LinksAnalyticsView
-                  emails={data.emails}
+                  emails={dashboardData.emails}
                   onSelectEmail={(id) => setSelectedEmailId(id)}
                   onNavigateCreate={() => handleNavigate('create')}
                 />
               )}
             </>
-          ) : null}
+          )}
         </main>
       </div>
 
@@ -501,5 +722,13 @@ export default function App() {
         onDelete={handleDeleteEmail}
       />
     </div>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <WorkspaceApp />
+    </ErrorBoundary>
   );
 }

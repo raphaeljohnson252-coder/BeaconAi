@@ -1,31 +1,33 @@
 import { useEffect, useState } from 'react';
 import { Check, Copy, ExternalLink, KeyRound, Play, Plus, Trash2 } from 'lucide-react';
-import type { ApiKeySummary, AppConfig } from '../types';
-import {
-  createApiKey,
-  fetchApiKeys,
-  revokeApiKey,
-  testMuseConnectorEndpoint,
-  updateAppConfig,
-} from '../lib/api';
+import type { ApiKeySummary, AppConfig, CreatedApiKeyResponse } from '../types';
+import { testMuseConnectorEndpoint } from '../lib/api';
 import { copyToClipboard, formatExactTimestamp } from '../lib/format';
 
 interface MuseConnectViewProps {
   config: AppConfig;
-  onConfigUpdated: () => Promise<void>;
+  keys: ApiKeySummary[];
+  onSaveConfig: (cfg: { customBaseUrl: string; ignoreInitialSeconds: number }) => Promise<void>;
+  onGenerateKey: (name: string) => Promise<CreatedApiKeyResponse>;
+  onRevokeKey: (keyHash: string) => Promise<void>;
 }
 
-export function MuseConnectView({ config, onConfigUpdated }: MuseConnectViewProps) {
+export function MuseConnectView({
+  config,
+  keys,
+  onSaveConfig,
+  onGenerateKey,
+  onRevokeKey,
+}: MuseConnectViewProps) {
   const [customBaseUrl, setCustomBaseUrl] = useState(config.customBaseUrl);
   const [ignoreSeconds, setIgnoreSeconds] = useState(config.ignoreInitialSeconds);
   const [savingConfig, setSavingConfig] = useState(false);
   const [configMsg, setConfigMsg] = useState<string | null>(null);
   const [configErr, setConfigErr] = useState<string | null>(null);
 
-  const [keys, setKeys] = useState<ApiKeySummary[]>([]);
-  const [loadingKeys, setLoadingKeys] = useState(true);
   const [newKeyName, setNewKeyName] = useState('Muse AI Personal Agent');
   const [creatingKey, setCreatingKey] = useState(false);
+  const [keyErr, setKeyErr] = useState<string | null>(null);
   const [freshSecret, setFreshSecret] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
@@ -37,20 +39,6 @@ export function MuseConnectView({ config, onConfigUpdated }: MuseConnectViewProp
     setCustomBaseUrl(config.customBaseUrl);
     setIgnoreSeconds(config.ignoreInitialSeconds);
   }, [config.customBaseUrl, config.ignoreInitialSeconds]);
-
-  async function loadKeys() {
-    setLoadingKeys(true);
-    try {
-      const list = await fetchApiKeys();
-      setKeys(list);
-    } finally {
-      setLoadingKeys(false);
-    }
-  }
-
-  useEffect(() => {
-    void loadKeys();
-  }, []);
 
   async function handleCopy(id: string, text: string) {
     const ok = await copyToClipboard(text);
@@ -66,11 +54,10 @@ export function MuseConnectView({ config, onConfigUpdated }: MuseConnectViewProp
     setConfigMsg(null);
     setConfigErr(null);
     try {
-      await updateAppConfig({
+      await onSaveConfig({
         customBaseUrl: customBaseUrl.trim(),
         ignoreInitialSeconds: Number(ignoreSeconds),
       });
-      await onConfigUpdated();
       setConfigMsg('Tracking endpoint settings saved.');
     } catch (err) {
       setConfigErr(err instanceof Error ? err.message : 'Failed to save configuration.');
@@ -82,19 +69,25 @@ export function MuseConnectView({ config, onConfigUpdated }: MuseConnectViewProp
   async function handleGenerateKey(e: React.FormEvent) {
     e.preventDefault();
     setCreatingKey(true);
+    setKeyErr(null);
     try {
-      const created = await createApiKey(newKeyName.trim() || 'Muse AI Connector');
+      const created = await onGenerateKey(newKeyName.trim() || 'Muse AI Connector');
       setFreshSecret(created.secretKey);
       setTestApiKey(created.secretKey);
-      await loadKeys();
+    } catch (err) {
+      setKeyErr(err instanceof Error ? err.message : 'Failed to generate API key.');
     } finally {
       setCreatingKey(false);
     }
   }
 
   async function handleRevoke(id: string) {
-    await revokeApiKey(id);
-    await loadKeys();
+    setKeyErr(null);
+    try {
+      await onRevokeKey(id);
+    } catch (err) {
+      setKeyErr(err instanceof Error ? err.message : 'Failed to revoke API key.');
+    }
   }
 
   async function handleRunConnectorTest() {
@@ -104,7 +97,6 @@ export function MuseConnectView({ config, onConfigUpdated }: MuseConnectViewProp
     try {
       const result = await testMuseConnectorEndpoint(testApiKey.trim());
       setTestOutput(JSON.stringify(result, null, 2));
-      await loadKeys();
     } catch (err) {
       setTestOutput(`Error: ${err instanceof Error ? err.message : 'Request failed'}`);
     } finally {
@@ -261,10 +253,14 @@ export function MuseConnectView({ config, onConfigUpdated }: MuseConnectViewProp
           </div>
         )}
 
+        {keyErr && (
+          <p role="alert" className="text-xs font-medium text-red-700 dark:text-red-400">
+            {keyErr}
+          </p>
+        )}
+
         <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
-          {loadingKeys ? (
-            <div className="p-4 text-xs text-slate-500 dark:text-slate-400">Loading keys...</div>
-          ) : keys.length === 0 ? (
+          {keys.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No API keys generated yet. Create one above to connect Muse AI via REST or OpenAPI.
             </div>

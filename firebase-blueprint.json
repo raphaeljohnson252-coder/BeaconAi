@@ -1,0 +1,156 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user profile and tracking preferences scoped strictly to the signed-in user.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "displayName": { "type": "string", "maxLength": 120 },
+        "customBaseUrl": { "type": "string", "maxLength": 512 },
+        "ignoreInitialSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "displayName", "customBaseUrl", "ignoreInitialSeconds", "createdAt", "updatedAt"]
+    },
+    "TrackedEmail": {
+      "title": "TrackedEmail",
+      "description": "Private tracked email record owned by a single user.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "token": { "type": "string", "minLength": 12, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "recipient": { "type": "string", "minLength": 1, "maxLength": 254 },
+        "recipientName": { "type": "string", "maxLength": 120 },
+        "subject": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "campaign": { "type": "string", "minLength": 1, "maxLength": 100 },
+        "notes": { "type": "string", "maxLength": 500 },
+        "source": { "type": "string", "enum": ["dashboard", "muse-api", "batch-csv"] },
+        "links": { "type": "array", "description": "Bounded list (max 15) of tracked link definitions." },
+        "connectorKeyHash": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "token", "recipient", "recipientName", "subject", "campaign", "notes", "source", "links", "connectorKeyHash", "createdAt"]
+    },
+    "PixelToken": {
+      "title": "PixelToken",
+      "description": "PII-free lookup mapping a high-entropy pixel token to its ownerUid and emailId.",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string", "minLength": 12, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "emailId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "connectorKeyHash": { "type": "string", "maxLength": 64 },
+        "ignoreInitialSeconds": { "type": "integer" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["token", "ownerUid", "emailId", "connectorKeyHash", "ignoreInitialSeconds", "createdAt"]
+    },
+    "LinkToken": {
+      "title": "LinkToken",
+      "description": "PII-free lookup mapping a high-entropy link redirect token to its validated HTTP(S) destination URL.",
+      "type": "object",
+      "properties": {
+        "linkToken": { "type": "string", "minLength": 12, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "emailId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "linkId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "label": { "type": "string", "maxLength": 100 },
+        "destinationUrl": { "type": "string", "minLength": 8, "maxLength": 2048, "pattern": "^https?://.+" },
+        "connectorKeyHash": { "type": "string", "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["linkToken", "ownerUid", "emailId", "linkId", "label", "destinationUrl", "connectorKeyHash", "createdAt"]
+    },
+    "TrackingEvent": {
+      "title": "TrackingEvent",
+      "description": "PII-free open or click event recorded when a pixel or tracked link is triggered.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "emailId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "token": { "type": "string", "minLength": 12, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["open", "click"] },
+        "client": { "type": "string", "maxLength": 80 },
+        "device": { "type": "string", "enum": ["Desktop", "Mobile", "Proxy", "Unknown"] },
+        "isProxy": { "type": "boolean" },
+        "isSelfPreview": { "type": "boolean" },
+        "isTest": { "type": "boolean" },
+        "ipHash": { "type": "string", "maxLength": 32 },
+        "linkId": { "type": "string", "maxLength": 128 },
+        "linkLabel": { "type": "string", "maxLength": 100 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "ownerUid", "emailId", "token", "type", "client", "device", "isProxy", "isSelfPreview", "isTest", "ipHash", "linkId", "linkLabel", "timestamp"]
+    },
+    "ConnectorKey": {
+      "title": "ConnectorKey",
+      "description": "SHA-256 hashed API key granting Muse AI scoped connector access for a single user.",
+      "type": "object",
+      "properties": {
+        "keyHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "prefix": { "type": "string", "minLength": 8, "maxLength": 24 },
+        "revoked": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "lastUsedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["keyHash", "ownerUid", "name", "prefix", "revoked", "createdAt"]
+    },
+    "ConnectorSnapshot": {
+      "title": "ConnectorSnapshot",
+      "description": "Latest sanitized per-key analytics snapshot readable by Muse AI via GET /api/connect/stats.",
+      "type": "object",
+      "properties": {
+        "ownerUid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "keyHash": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[a-f0-9]{64}$" },
+        "totalTracked": { "type": "integer" },
+        "openedEmails": { "type": "integer" },
+        "totalViews": { "type": "integer" },
+        "totalClicks": { "type": "integer" },
+        "recentEmails": { "type": "array", "description": "Bounded list (max 50) of recent tracked email summaries." },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerUid", "keyHash", "totalTracked", "openedEmails", "totalViews", "totalClicks", "recentEmails", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserProfile" },
+      "description": "Private user settings and profile document owned by userId."
+    },
+    "/users/{userId}/emails/{emailId}": {
+      "schema": { "$ref": "#/entities/TrackedEmail" },
+      "description": "Private tracked emails created from the dashboard or batch CSV by userId."
+    },
+    "/museTrackers/{emailId}": {
+      "schema": { "$ref": "#/entities/TrackedEmail" },
+      "description": "Tracked emails created via the Muse AI API connector, readable only by ownerUid."
+    },
+    "/pixelTokens/{token}": {
+      "schema": { "$ref": "#/entities/PixelToken" },
+      "description": "PII-free pixel token registry for 1x1 GIF open tracking."
+    },
+    "/linkTokens/{linkToken}": {
+      "schema": { "$ref": "#/entities/LinkToken" },
+      "description": "PII-free link redirect token registry for click tracking."
+    },
+    "/trackingEvents/{eventId}": {
+      "schema": { "$ref": "#/entities/TrackingEvent" },
+      "description": "Immutable open and click tracking events readable only by ownerUid."
+    },
+    "/connectorKeys/{keyHash}": {
+      "schema": { "$ref": "#/entities/ConnectorKey" },
+      "description": "SHA-256 hashed Muse AI API keys owned by a single user."
+    },
+    "/connectorKeys/{keyHash}/snapshots/{snapshotId}": {
+      "schema": { "$ref": "#/entities/ConnectorSnapshot" },
+      "description": "Sanitized per-key stats snapshot for Muse AI GET /api/connect/stats."
+    }
+  }
+}

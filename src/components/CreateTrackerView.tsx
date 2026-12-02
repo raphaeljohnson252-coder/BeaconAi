@@ -1,11 +1,27 @@
 import { useState } from 'react';
 import { Check, Copy, Download, Plus, Trash2, Zap } from 'lucide-react';
 import type { TrackedEmailComputed } from '../types';
-import { createBatchTrackers, createTracker } from '../lib/api';
 import { copyToClipboard } from '../lib/format';
 
+interface SingleTrackerInput {
+  recipient: string;
+  recipientName?: string;
+  subject: string;
+  campaign?: string;
+  notes?: string;
+  links?: Array<{ label: string; url: string }>;
+}
+
+interface BatchTrackerInput {
+  recipients: Array<{ recipient: string; recipientName?: string; subject?: string }>;
+  subject: string;
+  campaign?: string;
+  links?: Array<{ label: string; url: string }>;
+}
+
 interface CreateTrackerViewProps {
-  onCreated: () => Promise<void>;
+  onCreateSingle: (input: SingleTrackerInput) => Promise<TrackedEmailComputed>;
+  onCreateBatch: (input: BatchTrackerInput) => Promise<TrackedEmailComputed[]>;
   onTestOpen: (token: string) => Promise<void>;
   onOpenDetail: (emailId: string) => void;
 }
@@ -20,7 +36,8 @@ const INPUT_CLASS =
   'w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500';
 
 export function CreateTrackerView({
-  onCreated,
+  onCreateSingle,
+  onCreateBatch,
   onTestOpen,
   onOpenDetail,
 }: CreateTrackerViewProps) {
@@ -77,7 +94,7 @@ export function CreateTrackerView({
         .filter((l) => l.url.trim().length > 0)
         .map((l) => ({ label: l.label.trim(), url: l.url.trim() }));
 
-      const created = await createTracker({
+      const created = await onCreateSingle({
         recipient: recipient.trim(),
         recipientName: recipientName.trim(),
         subject: subject.trim(),
@@ -87,7 +104,6 @@ export function CreateTrackerView({
       });
 
       setCreatedSingle(created);
-      await onCreated();
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create tracker.');
     } finally {
@@ -123,15 +139,14 @@ export function CreateTrackerView({
           ? [{ label: batchLinkLabel.trim() || 'Primary Link', url: batchLinkUrl.trim() }]
           : [];
 
-      const res = await createBatchTrackers({
+      const createdList = await onCreateBatch({
         recipients,
         subject: batchSubject.trim(),
         campaign: batchCampaign.trim() || 'Batch Outreach',
         links: batchLinks,
       });
 
-      setCreatedBatch(res.emails);
-      await onCreated();
+      setCreatedBatch(createdList);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to create batch trackers.');
     } finally {

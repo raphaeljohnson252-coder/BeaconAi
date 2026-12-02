@@ -1,0 +1,774 @@
+import type { User } from 'firebase/auth';
+import {
+  deleteDoc,
+  doc,
+  getDoc,
+  serverTimestamp,
+  setDoc,
+  Timestamp,
+  updateDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import type {
+  ActivityItem,
+  ApiKeySummary,
+  AppConfig,
+  ClickEvent,
+  CreatedApiKeyResponse,
+  DailySeriesPoint,
+  DashboardMetrics,
+  DashboardPayload,
+  DeviceCategory,
+  OpenEvent,
+  TrackedEmail,
+  TrackedEmailComputed,
+  TrackedLink,
+  TrackerSource,
+} from '../types';
+
+export interface UserProfileRecord {
+  uid: string;
+  email: string;
+  displayName: string;
+  customBaseUrl: string;
+  ignoreInitialSeconds: number;
+}
+
+export interface StoredEmailDoc {
+  id: string;
+  ownerUid: string;
+  token: string;
+  recipient: string;
+  recipientName: string;
+  subject: string;
+  campaign: string;
+  notes: string;
+  source: TrackerSource;
+  links: Array<{
+    id: string;
+    token: string;
+    label: string;
+    destinationUrl: string;
+    createdAt: string;
+  }>;
+  connectorKeyHash: string;
+  createdAt: string;
+  collectionName: 'user-emails' | 'muse-trackers';
+}
+
+export interface StoredEventDoc {
+  id: string;
+  ownerUid: string;
+  emailId: string;
+  token: string;
+  type: 'open' | 'click';
+  client: string;
+  device: DeviceCategory;
+  isProxy: boolean;
+  isSelfPreview: boolean;
+  isTest: boolean;
+  ipHash: string;
+  linkId: string;
+  linkLabel: string;
+  timestamp: string;
+}
+
+function randomBase64Url(bytesLen: number): string {
+  const arr = new Uint8Array(bytesLen);
+  crypto.getRandomValues(arr);
+  let binary = '';
+  for (let i = 0; i < arr.length; i++) {
+    binary += String.fromCharCode(arr[i]);
+  }
+  return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+
+function randomHex(bytesLen: number): string {
+  const arr = new Uint8Array(bytesLen);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+async function sha256HexBrowser(input: string): Promise<string> {
+  const encoded = new TextEncoder().encode(input);
+  const digest = await crypto.subtle.digest('SHA-256', encoded);
+  return Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function timestampToIso(value: unknown): string {
+  if (value instanceof Timestamp) return value.toDate().toISOString();
+  if (value && typeof value === 'object' && 'toDate' in value && typeof (value as { toDate: () => Date }).toDate === 'function') {
+    return (value as { toDate: () => Date }).toDate().toISOString();
+  }
+  if (typeof value === 'string') return value;
+  return new Date().toISOString();
+}
+
+function normalizeHttpUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+function normalizeBaseUrl(raw: string): string | null {
+  const valid = normalizeHttpUrl(raw);
+  if (!valid) return null;
+  const cleaned = valid.replace(/\/+$/, '');
+  return cleaned.length <= 512 ? cleaned : null;
+}
+
+function sanitizeText(raw: string | undefined, maxLen: number): string {
+  return (raw || '').trim().slice(0, maxLen);
+}
+
+export async function ensureUserProfile(user: User): Promise<UserProfileRecord> {
+  const path = `users/${user.uid}`;
+  const ref = doc(db, 'users', user.uid);
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data();
+      return {
+        uid: user.uid,
+        email: typeof data.email === 'string' ? data.email : user.email || '',
+        displayName: typeof data.displayName === 'string' ? data.displayName : user.displayName || '',
+        customBaseUrl: typeof data.customBaseUrl === 'string' ? data.customBaseUrl : '',
+        ignoreInitialSeconds:
+          typeof data.ignoreInitialSeconds === 'number' ? data.ignoreInitialSeconds : 5,
+      };
+    }
+
+    const fresh = {
+      uid: user.uid,
+      email: sanitizeText(user.email || '', 254),
+      displayName: sanitizeText(user.displayName || user.email?.split('@')[0] || 'Team Member', 120),
+      customBaseUrl: '',
+      ignoreInitialSeconds: 5,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    };
+    await setDoc(ref, fresh);
+    return {
+      uid: user.uid,
+      email: fresh.email,
+      displayName: fresh.displayName,
+      customBaseUrl: '',
+      ignoreInitialSeconds: 5,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.WRITE, path);
+  }
+}
+
+export async function saveUserConfig(
+  uid: string,
+  payload: { customBaseUrl: string; ignoreInitialSeconds: number }
+): Promise<void> {
+  const trimmedUrl = payload.customBaseUrl.trim();
+  let normalizedUrl = '';
+  if (trimmedUrl !== '') {
+    const valid = normalizeBaseUrl(trimmedUrl);
+    if (!valid) {
+      throw new Error('Public tracking base URL must be a valid http:// or https:// URL (max 512 chars).');
+    }
+    normalizedUrl = valid;
+  }
+
+  const ignoreSec = Math.max(0, Math.min(60, Math.round(Number(payload.ignoreInitialSeconds) || 0)));
+  const path = `users/${uid}`;
+  try {
+    await updateDoc(doc(db, 'users', uid), {
+      customBaseUrl: normalizedUrl,
+      ignoreInitialSeconds: ignoreSec,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, path);
+  }
+}
+
+export async function createUserTracker(
+  uid: string,
+  input: {
+    recipient: string;
+    recipientName?: string;
+    subject: string;
+    campaign?: string;
+    notes?: string;
+    links?: Array<{ label: string; url: string }>;
+    source?: TrackerSource;
+  },
+  config: AppConfig,
+  activeConnectorKeyHash = ''
+): Promise<TrackedEmailComputed> {
+  const recipient = sanitizeText(input.recipient, 254);
+  const subject = sanitizeText(input.subject, 240);
+  if (!recipient) throw new Error('Recipient email is required.');
+  if (!subject) throw new Error('Email subject is required.');
+
+  const recipientName = sanitizeText(input.recipientName, 120);
+  const campaign = sanitizeText(input.campaign, 100) || 'General Outreach';
+  const notes = sanitizeText(input.notes, 500);
+  const source: TrackerSource = input.source || 'dashboard';
+  const nowIso = new Date().toISOString();
+
+  const emailId = `em_${randomHex(12)}`;
+  const token = randomBase64Url(14);
+  const validKeyHash = /^[a-f0-9]{64}$/.test(activeConnectorKeyHash) ? activeConnectorKeyHash : '';
+
+  const parsedLinks: Array<{
+    id: string;
+    token: string;
+    label: string;
+    destinationUrl: string;
+    createdAt: string;
+  }> = [];
+
+  for (const item of (input.links || []).slice(0, 15)) {
+    if (!item.url.trim()) continue;
+    const validUrl = normalizeHttpUrl(item.url);
+    if (!validUrl) {
+      throw new Error(`Invalid link URL "${item.url}". Only http:// and https:// URLs are allowed.`);
+    }
+    parsedLinks.push({
+      id: `lk_${randomHex(8)}`,
+      token: randomBase64Url(12),
+      label: sanitizeText(item.label, 100) || new URL(validUrl).hostname,
+      destinationUrl: validUrl,
+      createdAt: nowIso,
+    });
+  }
+
+  const batch = writeBatch(db);
+  batch.set(doc(db, 'users', uid, 'emails', emailId), {
+    id: emailId,
+    ownerUid: uid,
+    token,
+    recipient,
+    recipientName,
+    subject,
+    campaign,
+    notes,
+    source,
+    links: parsedLinks,
+    connectorKeyHash: validKeyHash,
+    createdAt: serverTimestamp(),
+  });
+
+  batch.set(doc(db, 'pixelTokens', token), {
+    token,
+    ownerUid: uid,
+    emailId,
+    connectorKeyHash: validKeyHash,
+    ignoreInitialSeconds: config.ignoreInitialSeconds,
+    createdAt: serverTimestamp(),
+  });
+
+  for (const lnk of parsedLinks) {
+    batch.set(doc(db, 'linkTokens', lnk.token), {
+      linkToken: lnk.token,
+      ownerUid: uid,
+      emailId,
+      linkId: lnk.id,
+      label: lnk.label,
+      destinationUrl: lnk.destinationUrl,
+      connectorKeyHash: validKeyHash,
+      createdAt: serverTimestamp(),
+    });
+  }
+
+  try {
+    await batch.commit();
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `users/${uid}/emails/${emailId}`);
+  }
+
+  return computeSingleEmail(
+    {
+      id: emailId,
+      token,
+      recipient,
+      recipientName,
+      subject,
+      campaign,
+      notes,
+      source,
+      createdAt: nowIso,
+      opens: [],
+      links: parsedLinks.map((l) => ({ ...l, clicks: [] })),
+    },
+    config.effectiveBaseUrl
+  );
+}
+
+export async function createBatchUserTrackers(
+  uid: string,
+  input: {
+    recipients: Array<{ recipient: string; recipientName?: string; subject?: string }>;
+    subject: string;
+    campaign?: string;
+    links?: Array<{ label: string; url: string }>;
+  },
+  config: AppConfig,
+  activeConnectorKeyHash = ''
+): Promise<TrackedEmailComputed[]> {
+  if (input.recipients.length === 0) throw new Error('Enter at least one recipient.');
+  if (input.recipients.length > 100) throw new Error('Batch limit is 100 recipients per request.');
+
+  const results: TrackedEmailComputed[] = [];
+  for (const entry of input.recipients) {
+    const created = await createUserTracker(
+      uid,
+      {
+        recipient: entry.recipient,
+        recipientName: entry.recipientName,
+        subject: entry.subject || input.subject,
+        campaign: input.campaign || 'Batch Outreach',
+        links: input.links,
+        source: 'batch-csv',
+      },
+      config,
+      activeConnectorKeyHash
+    );
+    results.push(created);
+  }
+  return results;
+}
+
+export async function deleteUserTracker(
+  uid: string,
+  email: StoredEmailDoc
+): Promise<void> {
+  const docRef =
+    email.collectionName === 'muse-trackers'
+      ? doc(db, 'museTrackers', email.id)
+      : doc(db, 'users', uid, 'emails', email.id);
+  const path = email.collectionName === 'muse-trackers' ? `museTrackers/${email.id}` : `users/${uid}/emails/${email.id}`;
+
+  try {
+    await deleteDoc(docRef);
+    void deleteDoc(doc(db, 'pixelTokens', email.token)).catch(() => {});
+    for (const lnk of email.links) {
+      void deleteDoc(doc(db, 'linkTokens', lnk.token)).catch(() => {});
+    }
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
+export async function generateUserConnectorKey(
+  uid: string,
+  name: string,
+  currentPayload: DashboardPayload | null
+): Promise<CreatedApiKeyResponse> {
+  const safeName = sanitizeText(name, 80) || 'Muse AI Connector';
+  const secretKey = `bm_live_${randomHex(24)}`;
+  const prefix = secretKey.slice(0, 14);
+  const keyHash = await sha256HexBrowser(secretKey);
+
+  try {
+    await setDoc(doc(db, 'connectorKeys', keyHash), {
+      keyHash,
+      ownerUid: uid,
+      name: safeName,
+      prefix,
+      revoked: false,
+      createdAt: serverTimestamp(),
+      lastUsedAt: null,
+    });
+
+    const summary = buildSnapshotPayload(uid, keyHash, currentPayload);
+    await setDoc(doc(db, 'connectorKeys', keyHash, 'snapshots', 'latest'), summary);
+
+    return {
+      key: {
+        id: keyHash,
+        name: safeName,
+        prefix,
+        createdAt: new Date().toISOString(),
+        lastUsedAt: null,
+        revoked: false,
+      },
+      secretKey,
+    };
+  } catch (err) {
+    handleFirestoreError(err, OperationType.CREATE, `connectorKeys/${keyHash}`);
+  }
+}
+
+export async function revokeUserConnectorKey(keyHash: string): Promise<void> {
+  try {
+    await updateDoc(doc(db, 'connectorKeys', keyHash), {
+      revoked: true,
+    });
+  } catch (err) {
+    handleFirestoreError(err, OperationType.UPDATE, `connectorKeys/${keyHash}`);
+  }
+}
+
+function buildSnapshotPayload(uid: string, keyHash: string, payload: DashboardPayload | null) {
+  const emails = payload?.emails || [];
+  return {
+    ownerUid: uid,
+    keyHash,
+    totalTracked: payload?.metrics.totalTracked || 0,
+    openedEmails: payload?.metrics.openedEmails || 0,
+    totalViews: payload?.metrics.totalViews || 0,
+    totalClicks: payload?.metrics.totalClicks || 0,
+    recentEmails: emails.slice(0, 50).map((e) => ({
+      id: e.id,
+      recipient: e.recipient,
+      recipientName: e.recipientName,
+      subject: e.subject,
+      campaign: e.campaign,
+      status: e.status,
+      views: e.validOpenCount,
+      clicks: e.totalClickCount,
+      lastOpenedAt: e.lastOpenedAt || '',
+      createdAt: e.createdAt,
+    })),
+    updatedAt: serverTimestamp(),
+  };
+}
+
+export async function syncActiveConnectorSnapshots(
+  uid: string,
+  activeKeys: ApiKeySummary[],
+  payload: DashboardPayload
+): Promise<void> {
+  for (const key of activeKeys) {
+    if (key.revoked || !/^[a-f0-9]{64}$/.test(key.id)) continue;
+    try {
+      const ref = doc(db, 'connectorKeys', key.id, 'snapshots', 'latest');
+      const snap = await getDoc(ref);
+      const next = buildSnapshotPayload(uid, key.id, payload);
+      if (snap.exists()) {
+        await updateDoc(ref, {
+          totalTracked: next.totalTracked,
+          openedEmails: next.openedEmails,
+          totalViews: next.totalViews,
+          totalClicks: next.totalClicks,
+          recentEmails: next.recentEmails,
+          updatedAt: serverTimestamp(),
+        });
+      } else {
+        await setDoc(ref, next);
+      }
+    } catch {
+      // Best-effort background snapshot sync
+    }
+  }
+}
+
+// =========================================================================
+// Client-Side Aggregation & Computation
+// =========================================================================
+function buildMusePrompt(
+  recipient: string,
+  subject: string,
+  pixelUrl: string,
+  pixelHtml: string,
+  computedLinks: Array<{ label: string; destinationUrl: string; trackedUrl: string }>
+): string {
+  const linkLines =
+    computedLinks.length > 0
+      ? `\nReplace these destination URLs with their tracked links:\n${computedLinks
+          .map((l) => `- ${l.label || l.destinationUrl}: ${l.trackedUrl}`)
+          .join('\n')}`
+      : '';
+
+  return [
+    `Send an HTML email to ${recipient} with subject "${subject}".`,
+    `At the very end of the HTML email body, include this 1x1 open-tracking pixel verbatim:`,
+    pixelHtml,
+    `(Direct pixel image URL if using an image block: ${pixelUrl})`,
+    linkLines,
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
+
+export function computeSingleEmail(email: TrackedEmail, baseUrl: string): TrackedEmailComputed {
+  const pixelUrl = `${baseUrl}/t/${email.token}.gif`;
+  const pixelHtml = `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;opacity:0;" />`;
+
+  const validOpens = email.opens.filter((o) => !o.isSelfPreview);
+  const proxyOpenCount = validOpens.filter((o) => o.isProxy).length;
+  const uniqueViewerSet = new Set(validOpens.map((o) => `${o.ipHash}:${o.client}`));
+
+  const computedLinks = email.links.map((link) => {
+    const trackedUrl = `${baseUrl}/c/${link.token}`;
+    const uniqueClickers = new Set(link.clicks.map((c) => `${c.ipHash}:${c.client}`)).size;
+    return {
+      ...link,
+      trackedUrl,
+      clickCount: link.clicks.length,
+      uniqueClickCount: uniqueClickers,
+    };
+  });
+
+  const totalClickCount = computedLinks.reduce((sum, l) => sum + l.clickCount, 0);
+  const firstOpenedAt = validOpens.length > 0 ? validOpens[0].timestamp : null;
+  const lastOpenedAt = validOpens.length > 0 ? validOpens[validOpens.length - 1].timestamp : null;
+
+  const status: 'clicked' | 'opened' | 'unopened' =
+    totalClickCount > 0 ? 'clicked' : validOpens.length > 0 ? 'opened' : 'unopened';
+
+  const musePrompt = buildMusePrompt(
+    email.recipient,
+    email.subject,
+    pixelUrl,
+    pixelHtml,
+    computedLinks.map((l) => ({
+      label: l.label,
+      destinationUrl: l.destinationUrl,
+      trackedUrl: l.trackedUrl,
+    }))
+  );
+
+  return {
+    ...email,
+    pixelUrl,
+    pixelHtml,
+    musePrompt,
+    validOpenCount: validOpens.length,
+    uniqueViewerCount: uniqueViewerSet.size,
+    proxyOpenCount,
+    totalClickCount,
+    firstOpenedAt,
+    lastOpenedAt,
+    status,
+    computedLinks,
+  };
+}
+
+export function assembleDashboardPayload(
+  emailDocs: StoredEmailDoc[],
+  eventDocs: StoredEventDoc[],
+  config: AppConfig
+): DashboardPayload {
+  const opensByEmail = new Map<string, OpenEvent[]>();
+  const clicksByLink = new Map<string, ClickEvent[]>();
+
+  const sortedEvents = [...eventDocs].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
+
+  for (const ev of sortedEvents) {
+    if (ev.type === 'open') {
+      const list = opensByEmail.get(ev.emailId) || [];
+      list.push({
+        id: ev.id,
+        timestamp: ev.timestamp,
+        client: ev.client,
+        device: ev.device,
+        isProxy: ev.isProxy,
+        isSelfPreview: ev.isSelfPreview,
+        isTest: ev.isTest,
+        ipHash: ev.ipHash,
+      });
+      opensByEmail.set(ev.emailId, list);
+    } else if (ev.type === 'click') {
+      const key = `${ev.emailId}:${ev.linkId || ev.token}`;
+      const list = clicksByLink.get(key) || [];
+      list.push({
+        id: ev.id,
+        timestamp: ev.timestamp,
+        client: ev.client,
+        device: ev.device,
+        ipHash: ev.ipHash,
+      });
+      clicksByLink.set(key, list);
+    }
+  }
+
+  const emails: TrackedEmail[] = emailDocs.map((docItem) => {
+    const links: TrackedLink[] = (docItem.links || []).map((l) => {
+      const clicksById = clicksByLink.get(`${docItem.id}:${l.id}`) || [];
+      const clicksByTok = clicksByLink.get(`${docItem.id}:${l.token}`) || [];
+      const mergedClicks = clicksById.length > 0 ? clicksById : clicksByTok;
+      return {
+        ...l,
+        clicks: mergedClicks,
+      };
+    });
+
+    return {
+      id: docItem.id,
+      token: docItem.token,
+      recipient: docItem.recipient,
+      recipientName: docItem.recipientName,
+      subject: docItem.subject,
+      campaign: docItem.campaign,
+      notes: docItem.notes,
+      source: docItem.source,
+      createdAt: docItem.createdAt,
+      opens: opensByEmail.get(docItem.id) || [],
+      links,
+    };
+  });
+
+  const computedEmails = emails
+    .map((e) => computeSingleEmail(e, config.effectiveBaseUrl))
+    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
+
+  const totalTracked = computedEmails.length;
+  const openedEmails = computedEmails.filter((e) => e.validOpenCount > 0 || e.totalClickCount > 0).length;
+  const clickedEmails = computedEmails.filter((e) => e.totalClickCount > 0).length;
+  const totalViews = computedEmails.reduce((sum, e) => sum + e.validOpenCount, 0);
+  const proxyViews = computedEmails.reduce((sum, e) => sum + e.proxyOpenCount, 0);
+  const totalClicks = computedEmails.reduce((sum, e) => sum + e.totalClickCount, 0);
+
+  const metrics: DashboardMetrics = {
+    totalTracked,
+    openedEmails,
+    openRate: totalTracked > 0 ? Math.round((openedEmails / totalTracked) * 1000) / 10 : 0,
+    totalViews,
+    proxyViews,
+    clickedEmails,
+    totalClicks,
+    clickRate: totalTracked > 0 ? Math.round((clickedEmails / totalTracked) * 1000) / 10 : 0,
+  };
+
+  // Build 14-day series
+  const dailySeries: DailySeriesPoint[] = [];
+  const dayMap = new Map<string, DailySeriesPoint>();
+  const now = new Date();
+  for (let i = 13; i >= 0; i--) {
+    const d = new Date(now);
+    d.setUTCHours(0, 0, 0, 0);
+    d.setUTCDate(d.getUTCDate() - i);
+    const key = d.toISOString().slice(0, 10);
+    const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+    const pt: DailySeriesPoint = { date: key, label, opens: 0, clicks: 0, sent: 0 };
+    dailySeries.push(pt);
+    dayMap.set(key, pt);
+  }
+
+  for (const email of emails) {
+    const sentBucket = dayMap.get(email.createdAt.slice(0, 10));
+    if (sentBucket) sentBucket.sent += 1;
+    for (const o of email.opens) {
+      if (o.isSelfPreview) continue;
+      const b = dayMap.get(o.timestamp.slice(0, 10));
+      if (b) b.opens += 1;
+    }
+    for (const l of email.links) {
+      for (const c of l.clicks) {
+        const b = dayMap.get(c.timestamp.slice(0, 10));
+        if (b) b.clicks += 1;
+      }
+    }
+  }
+
+  const recentActivity: ActivityItem[] = [];
+  for (const email of emails) {
+    for (const o of email.opens) {
+      if (o.isSelfPreview) continue;
+      recentActivity.push({
+        id: o.id,
+        type: 'open',
+        emailId: email.id,
+        recipient: email.recipient,
+        subject: email.subject,
+        campaign: email.campaign,
+        timestamp: o.timestamp,
+        client: o.client,
+        device: o.device,
+        isProxy: o.isProxy,
+        isTest: o.isTest,
+      });
+    }
+    for (const l of email.links) {
+      for (const c of l.clicks) {
+        recentActivity.push({
+          id: c.id,
+          type: 'click',
+          emailId: email.id,
+          recipient: email.recipient,
+          subject: email.subject,
+          campaign: email.campaign,
+          timestamp: c.timestamp,
+          client: c.client,
+          device: c.device,
+          linkLabel: l.label,
+          destinationUrl: l.destinationUrl,
+        });
+      }
+    }
+  }
+  recentActivity.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
+
+  const campaigns = Array.from(new Set(emails.map((e) => e.campaign).filter(Boolean))).sort((a, b) =>
+    a.localeCompare(b)
+  );
+
+  return {
+    config,
+    metrics,
+    dailySeries,
+    recentActivity: recentActivity.slice(0, 40),
+    campaigns,
+    emails: computedEmails,
+  };
+}
+
+export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
+  const escapeCsvCell = (value: string | number): string => {
+    const str = String(value ?? '');
+    const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return /[",\r\n]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+  };
+
+  const headers = [
+    'Recipient',
+    'Name',
+    'Subject',
+    'Campaign',
+    'Source',
+    'Status',
+    'Views',
+    'Unique Viewers',
+    'Image Proxy Opens',
+    'Link Clicks',
+    'First Opened At',
+    'Last Opened At',
+    'Created At',
+    'Pixel URL',
+  ];
+
+  const rows = emails.map((e) =>
+    [
+      e.recipient,
+      e.recipientName,
+      e.subject,
+      e.campaign,
+      e.source,
+      e.status,
+      e.validOpenCount,
+      e.uniqueViewerCount,
+      e.proxyOpenCount,
+      e.totalClickCount,
+      e.firstOpenedAt || '',
+      e.lastOpenedAt || '',
+      e.createdAt,
+      e.pixelUrl,
+    ]
+      .map(escapeCsvCell)
+      .join(',')
+  );
+
+  const csv = [headers.join(','), ...rows].join('\r\n');
+  const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `beaconmail-tracking-export.csv`;
+  a.click();
+  URL.revokeObjectURL(url);
+}

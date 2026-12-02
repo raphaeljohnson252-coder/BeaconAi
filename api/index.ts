@@ -1,119 +1,15 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import express from 'express';
-import type { Express, NextFunction, Request, Response } from 'express';
+import type { Express, Request, Response } from 'express';
 
 type DeviceCategory = 'Desktop' | 'Mobile' | 'Proxy' | 'Unknown';
-type TrackerSource = 'dashboard' | 'muse-api' | 'batch-csv';
 
-interface OpenEvent {
-  id: string;
-  timestamp: string;
-  client: string;
-  device: DeviceCategory;
-  isProxy: boolean;
-  isSelfPreview: boolean;
-  isTest: boolean;
-  ipHash: string;
-}
-
-interface ClickEvent {
-  id: string;
-  timestamp: string;
-  client: string;
-  device: DeviceCategory;
-  ipHash: string;
-}
-
-interface TrackedLink {
-  id: string;
-  token: string;
-  label: string;
-  destinationUrl: string;
-  createdAt: string;
-  clicks: ClickEvent[];
-}
-
-interface TrackedEmail {
-  id: string;
-  token: string;
-  recipient: string;
-  recipientName: string;
-  subject: string;
-  campaign: string;
-  notes: string;
-  source: TrackerSource;
-  createdAt: string;
-  opens: OpenEvent[];
-  links: TrackedLink[];
-}
-
-interface TrackedEmailComputed extends TrackedEmail {
-  pixelUrl: string;
-  pixelHtml: string;
-  musePrompt: string;
-  validOpenCount: number;
-  uniqueViewerCount: number;
-  proxyOpenCount: number;
-  totalClickCount: number;
-  firstOpenedAt: string | null;
-  lastOpenedAt: string | null;
-  status: 'clicked' | 'opened' | 'unopened';
-  computedLinks: Array<
-    TrackedLink & {
-      trackedUrl: string;
-      clickCount: number;
-      uniqueClickCount: number;
-    }
-  >;
-}
-
-interface ActivityItem {
-  id: string;
-  type: 'open' | 'click';
-  emailId: string;
-  recipient: string;
-  subject: string;
-  campaign: string;
-  timestamp: string;
-  client: string;
-  device: DeviceCategory;
-  isProxy?: boolean;
-  isTest?: boolean;
-  linkLabel?: string;
-  destinationUrl?: string;
-}
-
-interface DailySeriesPoint {
-  date: string;
-  label: string;
-  opens: number;
-  clicks: number;
-  sent: number;
-}
-
-interface ApiKeySummary {
-  id: string;
-  name: string;
-  prefix: string;
-  createdAt: string;
-  lastUsedAt: string | null;
-  revoked: boolean;
-}
-
-interface StoredApiKey extends ApiKeySummary {
-  keyHash: string;
-}
-
-interface TrackerStore {
-  settings: {
-    customBaseUrl: string;
-    ignoreInitialSeconds: number;
-  };
-  emails: TrackedEmail[];
-  apiKeys: StoredApiKey[];
+interface FirebaseAppletConfig {
+  projectId: string;
+  apiKey: string;
+  firestoreDatabaseId?: string;
 }
 
 // 1x1 transparent GIF (42 bytes)
@@ -122,72 +18,174 @@ const TRANSPARENT_GIF = Buffer.from(
   'base64'
 );
 
-const IS_VERCEL = process.env.VERCEL === '1' || Boolean(process.env.VERCEL_ENV);
-const DATA_DIR = IS_VERCEL
-  ? path.resolve(os.tmpdir(), 'beaconmail-data')
-  : path.resolve(process.cwd(), 'data');
-const STORE_PATH = path.resolve(DATA_DIR, 'tracker-store.json');
-const TEMP_STORE_PATH = path.resolve(DATA_DIR, 'tracker-store.json.tmp');
-
-if (!STORE_PATH.startsWith(DATA_DIR + path.sep) || !TEMP_STORE_PATH.startsWith(DATA_DIR + path.sep)) {
-  throw new Error('Invalid store path configuration');
-}
-
-function createEmptyStore(): TrackerStore {
+function loadFirebaseConfig(): FirebaseAppletConfig {
+  const candidates = [
+    path.resolve(process.cwd(), 'firebase-applet-config.json'),
+    path.resolve(process.cwd(), '..', 'firebase-applet-config.json'),
+  ];
+  for (const filePath of candidates) {
+    try {
+      if (fs.existsSync(filePath)) {
+        const parsed = JSON.parse(fs.readFileSync(filePath, 'utf8')) as Partial<FirebaseAppletConfig>;
+        if (parsed.projectId && parsed.apiKey) {
+          return {
+            projectId: parsed.projectId,
+            apiKey: parsed.apiKey,
+            firestoreDatabaseId: parsed.firestoreDatabaseId || '(default)',
+          };
+        }
+      }
+    } catch {
+      // Try next candidate
+    }
+  }
   return {
-    settings: {
-      customBaseUrl: '',
-      ignoreInitialSeconds: 5,
-    },
-    emails: [],
-    apiKeys: [],
+    projectId: process.env.FIREBASE_PROJECT_ID || '',
+    apiKey: process.env.FIREBASE_API_KEY || '',
+    firestoreDatabaseId: process.env.FIREBASE_DATABASE_ID || '(default)',
   };
 }
 
-function saveStore(data: TrackerStore): void {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
-    }
-    fs.writeFileSync(TEMP_STORE_PATH, JSON.stringify(data, null, 2), 'utf8');
-    fs.renameSync(TEMP_STORE_PATH, STORE_PATH);
-  } catch (err) {
-    console.warn('Unable to persist tracker store to disk, continuing in memory:', err);
+const FB_CONFIG = loadFirebaseConfig();
+const DB_ID = FB_CONFIG.firestoreDatabaseId || '(default)';
+const DOC_BASE_PATH = `projects/${FB_CONFIG.projectId}/databases/${DB_ID}/documents`;
+const REST_BASE_URL = `https://firestore.googleapis.com/v1/${DOC_BASE_PATH}`;
+
+// =========================================================================
+// Minimal Firestore REST Value Encoders / Decoders
+// =========================================================================
+type FsValue =
+  | { stringValue: string }
+  | { integerValue: string }
+  | { booleanValue: boolean }
+  | { nullValue: null }
+  | { timestampValue: string }
+  | { arrayValue: { values?: FsValue[] } }
+  | { mapValue: { fields?: Record<string, FsValue> } };
+
+function toFsValue(val: unknown): FsValue {
+  if (val === null || val === undefined) return { nullValue: null };
+  if (typeof val === 'boolean') return { booleanValue: val };
+  if (typeof val === 'number') return { integerValue: String(Math.round(val)) };
+  if (typeof val === 'string') return { stringValue: val };
+  if (Array.isArray(val)) {
+    return { arrayValue: { values: val.map((item) => toFsValue(item)) } };
   }
+  if (typeof val === 'object') {
+    const fields: Record<string, FsValue> = {};
+    for (const [k, v] of Object.entries(val as Record<string, unknown>)) {
+      if (v !== undefined) {
+        fields[k] = toFsValue(v);
+      }
+    }
+    return { mapValue: { fields } };
+  }
+  return { stringValue: String(val) };
 }
 
-function loadStore(): TrackerStore {
-  try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+function toFsFields(obj: Record<string, unknown>): Record<string, FsValue> {
+  const fields: Record<string, FsValue> = {};
+  for (const [k, v] of Object.entries(obj)) {
+    if (v !== undefined) {
+      fields[k] = toFsValue(v);
     }
-    if (!fs.existsSync(STORE_PATH)) {
-      const fresh = createEmptyStore();
-      saveStore(fresh);
-      return fresh;
-    }
-    const raw = fs.readFileSync(STORE_PATH, 'utf8');
-    const parsed = JSON.parse(raw) as Partial<TrackerStore>;
-    return {
-      settings: {
-        customBaseUrl: typeof parsed.settings?.customBaseUrl === 'string' ? parsed.settings.customBaseUrl : '',
-        ignoreInitialSeconds:
-          typeof parsed.settings?.ignoreInitialSeconds === 'number' &&
-          Number.isFinite(parsed.settings.ignoreInitialSeconds)
-            ? Math.max(0, Math.min(60, Math.round(parsed.settings.ignoreInitialSeconds)))
-            : 5,
-      },
-      emails: Array.isArray(parsed.emails) ? parsed.emails : [],
-      apiKeys: Array.isArray(parsed.apiKeys) ? parsed.apiKeys : [],
-    };
-  } catch (err) {
-    console.warn('Failed to load tracker store, starting with empty in-memory store:', err);
-    return createEmptyStore();
   }
+  return fields;
 }
 
-const store: TrackerStore = loadStore();
+function fromFsValue(v: FsValue | undefined): unknown {
+  if (!v || typeof v !== 'object') return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('nullValue' in v) return null;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) {
+    return (v.arrayValue.values || []).map((item) => fromFsValue(item));
+  }
+  if ('mapValue' in v) {
+    const out: Record<string, unknown> = {};
+    for (const [k, child] of Object.entries(v.mapValue.fields || {})) {
+      out[k] = fromFsValue(child);
+    }
+    return out;
+  }
+  return null;
+}
 
+function fromFsDoc(doc: { fields?: Record<string, FsValue> }): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(doc.fields || {})) {
+    out[k] = fromFsValue(v);
+  }
+  return out;
+}
+
+async function fsGetDoc(relativeDocPath: string): Promise<Record<string, unknown> | null> {
+  if (!FB_CONFIG.projectId || !FB_CONFIG.apiKey) return null;
+  const url = `${REST_BASE_URL}/${relativeDocPath}?key=${encodeURIComponent(FB_CONFIG.apiKey)}`;
+  const res = await fetch(url, { cache: 'no-store' });
+  if (res.status === 404) return null;
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    console.error(`Firestore GET ${relativeDocPath} failed (${res.status}):`, errText);
+    return null;
+  }
+  const json = (await res.json()) as { fields?: Record<string, FsValue> };
+  return fromFsDoc(json);
+}
+
+interface CommitWrite {
+  docPath: string;
+  fields: Record<string, unknown>;
+  serverTimestampFields?: string[];
+  updateMask?: string[];
+  exists?: boolean;
+}
+
+async function fsCommit(writes: CommitWrite[]): Promise<boolean> {
+  if (!FB_CONFIG.projectId || !FB_CONFIG.apiKey) return false;
+  const url = `${REST_BASE_URL}:commit?key=${encodeURIComponent(FB_CONFIG.apiKey)}`;
+  const body = {
+    writes: writes.map((w) => {
+      const entry: Record<string, unknown> = {
+        update: {
+          name: `${DOC_BASE_PATH}/${w.docPath}`,
+          fields: toFsFields(w.fields),
+        },
+      };
+      if (w.updateMask && w.updateMask.length > 0) {
+        entry.updateMask = { fieldPaths: w.updateMask };
+      }
+      if (typeof w.exists === 'boolean') {
+        entry.currentDocument = { exists: w.exists };
+      }
+      if (w.serverTimestampFields && w.serverTimestampFields.length > 0) {
+        entry.updateTransforms = w.serverTimestampFields.map((fieldPath) => ({
+          fieldPath,
+          setToServerValue: 'REQUEST_TIME',
+        }));
+      }
+      return entry;
+    }),
+  };
+
+  const res = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!res.ok) {
+    const errText = await res.text().catch(() => '');
+    console.error(`Firestore commit failed (${res.status}):`, errText);
+    return false;
+  }
+  return true;
+}
+
+// =========================================================================
+// Helpers
+// =========================================================================
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
@@ -240,18 +238,6 @@ function getDetectedBaseUrl(req: Request): string {
 
   const candidate = normalizeBaseUrl(`${proto}://${host}`);
   return candidate || 'http://localhost:3000';
-}
-
-function getEffectiveConfig(req: Request) {
-  const detectedBaseUrl = getDetectedBaseUrl(req);
-  const customBaseUrl = store.settings.customBaseUrl;
-  const effectiveBaseUrl = customBaseUrl || detectedBaseUrl;
-  return {
-    detectedBaseUrl,
-    customBaseUrl,
-    effectiveBaseUrl,
-    ignoreInitialSeconds: store.settings.ignoreInitialSeconds,
-  };
 }
 
 function parseUserAgent(uaRaw: string): { client: string; device: DeviceCategory; isProxy: boolean } {
@@ -313,289 +299,12 @@ function hashClientIp(req: Request): string {
   return sha256Hex(`beaconmail-ip:${rawIp}`).slice(0, 12);
 }
 
-function buildMusePrompt(
-  recipient: string,
-  subject: string,
-  pixelUrl: string,
-  pixelHtml: string,
-  computedLinks: Array<{ label: string; destinationUrl: string; trackedUrl: string }>
-): string {
-  const linkLines =
-    computedLinks.length > 0
-      ? `\nReplace these destination URLs with their tracked links:\n${computedLinks
-          .map((l) => `- ${l.label || l.destinationUrl}: ${l.trackedUrl}`)
-          .join('\n')}`
-      : '';
-
-  return [
-    `Send an HTML email to ${recipient} with subject "${subject}".`,
-    `At the very end of the HTML email body, include this 1x1 open-tracking pixel verbatim:`,
-    pixelHtml,
-    `(Direct pixel image URL if using an image block: ${pixelUrl})`,
-    linkLines,
-  ]
-    .filter(Boolean)
-    .join('\n');
+interface VerifiedConnectorKey {
+  keyHash: string;
+  ownerUid: string;
 }
 
-function computeEmail(email: TrackedEmail, baseUrl: string): TrackedEmailComputed {
-  const pixelUrl = `${baseUrl}/t/${email.token}.gif`;
-  const pixelHtml = `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;opacity:0;" />`;
-
-  const validOpens = email.opens.filter((o) => !o.isSelfPreview);
-  const proxyOpenCount = validOpens.filter((o) => o.isProxy).length;
-  const uniqueViewerSet = new Set(validOpens.map((o) => `${o.ipHash}:${o.client}`));
-
-  const computedLinks = email.links.map((link) => {
-    const trackedUrl = `${baseUrl}/c/${link.token}`;
-    const uniqueClickers = new Set(link.clicks.map((c) => `${c.ipHash}:${c.client}`)).size;
-    return {
-      ...link,
-      trackedUrl,
-      clickCount: link.clicks.length,
-      uniqueClickCount: uniqueClickers,
-    };
-  });
-
-  const totalClickCount = computedLinks.reduce((sum, l) => sum + l.clickCount, 0);
-  const firstOpenedAt = validOpens.length > 0 ? validOpens[0].timestamp : null;
-  const lastOpenedAt = validOpens.length > 0 ? validOpens[validOpens.length - 1].timestamp : null;
-
-  const status: 'clicked' | 'opened' | 'unopened' =
-    totalClickCount > 0 ? 'clicked' : validOpens.length > 0 ? 'opened' : 'unopened';
-
-  const musePrompt = buildMusePrompt(
-    email.recipient,
-    email.subject,
-    pixelUrl,
-    pixelHtml,
-    computedLinks.map((l) => ({
-      label: l.label,
-      destinationUrl: l.destinationUrl,
-      trackedUrl: l.trackedUrl,
-    }))
-  );
-
-  return {
-    ...email,
-    pixelUrl,
-    pixelHtml,
-    musePrompt,
-    validOpenCount: validOpens.length,
-    uniqueViewerCount: uniqueViewerSet.size,
-    proxyOpenCount,
-    totalClickCount,
-    firstOpenedAt,
-    lastOpenedAt,
-    status,
-    computedLinks,
-  };
-}
-
-function buildDailySeries(emails: TrackedEmail[]): DailySeriesPoint[] {
-  const days: DailySeriesPoint[] = [];
-  const map = new Map<string, DailySeriesPoint>();
-  const now = new Date();
-
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(now);
-    d.setUTCHours(0, 0, 0, 0);
-    d.setUTCDate(d.getUTCDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-    const point: DailySeriesPoint = { date: key, label, opens: 0, clicks: 0, sent: 0 };
-    days.push(point);
-    map.set(key, point);
-  }
-
-  for (const email of emails) {
-    const sentKey = email.createdAt.slice(0, 10);
-    const sentBucket = map.get(sentKey);
-    if (sentBucket) sentBucket.sent += 1;
-
-    for (const open of email.opens) {
-      if (open.isSelfPreview) continue;
-      const openKey = open.timestamp.slice(0, 10);
-      const bucket = map.get(openKey);
-      if (bucket) bucket.opens += 1;
-    }
-
-    for (const link of email.links) {
-      for (const click of link.clicks) {
-        const clickKey = click.timestamp.slice(0, 10);
-        const bucket = map.get(clickKey);
-        if (bucket) bucket.clicks += 1;
-      }
-    }
-  }
-
-  return days;
-}
-
-function buildDashboardPayload(req: Request) {
-  const config = getEffectiveConfig(req);
-  const computedEmails = store.emails
-    .map((e) => computeEmail(e, config.effectiveBaseUrl))
-    .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
-
-  const totalTracked = computedEmails.length;
-  const openedEmails = computedEmails.filter((e) => e.validOpenCount > 0 || e.totalClickCount > 0).length;
-  const clickedEmails = computedEmails.filter((e) => e.totalClickCount > 0).length;
-  const totalViews = computedEmails.reduce((sum, e) => sum + e.validOpenCount, 0);
-  const proxyViews = computedEmails.reduce((sum, e) => sum + e.proxyOpenCount, 0);
-  const totalClicks = computedEmails.reduce((sum, e) => sum + e.totalClickCount, 0);
-
-  const metrics = {
-    totalTracked,
-    openedEmails,
-    openRate: totalTracked > 0 ? Math.round((openedEmails / totalTracked) * 1000) / 10 : 0,
-    totalViews,
-    proxyViews,
-    clickedEmails,
-    totalClicks,
-    clickRate: totalTracked > 0 ? Math.round((clickedEmails / totalTracked) * 1000) / 10 : 0,
-  };
-
-  const recentActivity: ActivityItem[] = [];
-  for (const email of store.emails) {
-    for (const open of email.opens) {
-      if (open.isSelfPreview) continue;
-      recentActivity.push({
-        id: open.id,
-        type: 'open',
-        emailId: email.id,
-        recipient: email.recipient,
-        subject: email.subject,
-        campaign: email.campaign,
-        timestamp: open.timestamp,
-        client: open.client,
-        device: open.device,
-        isProxy: open.isProxy,
-        isTest: open.isTest,
-      });
-    }
-    for (const link of email.links) {
-      for (const click of link.clicks) {
-        recentActivity.push({
-          id: click.id,
-          type: 'click',
-          emailId: email.id,
-          recipient: email.recipient,
-          subject: email.subject,
-          campaign: email.campaign,
-          timestamp: click.timestamp,
-          client: click.client,
-          device: click.device,
-          linkLabel: link.label,
-          destinationUrl: link.destinationUrl,
-        });
-      }
-    }
-  }
-  recentActivity.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
-
-  const campaignSet = new Set<string>();
-  for (const email of store.emails) {
-    if (email.campaign) campaignSet.add(email.campaign);
-  }
-
-  return {
-    config,
-    metrics,
-    dailySeries: buildDailySeries(store.emails),
-    recentActivity: recentActivity.slice(0, 40),
-    campaigns: Array.from(campaignSet).sort((a, b) => a.localeCompare(b)),
-    emails: computedEmails,
-  };
-}
-
-function createTrackedEmailRecord(input: {
-  recipient: unknown;
-  recipientName?: unknown;
-  subject: unknown;
-  campaign?: unknown;
-  notes?: unknown;
-  source: TrackerSource;
-  links?: unknown;
-}): { email?: TrackedEmail; error?: string } {
-  const recipient = sanitizeText(input.recipient, 254);
-  const subject = sanitizeText(input.subject, 240);
-  if (!recipient) {
-    return { error: 'Recipient email or identifier is required.' };
-  }
-  if (!subject) {
-    return { error: 'Email subject is required.' };
-  }
-
-  const recipientName = sanitizeText(input.recipientName, 120);
-  const campaign = sanitizeText(input.campaign, 100) || 'General Outreach';
-  const notes = sanitizeText(input.notes, 500);
-  const nowIso = new Date().toISOString();
-
-  const links: TrackedLink[] = [];
-  if (Array.isArray(input.links)) {
-    for (const item of input.links.slice(0, 15)) {
-      if (typeof item === 'string') {
-        const validUrl = normalizeHttpUrl(item);
-        if (!validUrl) {
-          return { error: `Invalid link URL: ${item}. Only http:// and https:// URLs are supported.` };
-        }
-        links.push({
-          id: crypto.randomUUID(),
-          token: generateToken(10),
-          label: new URL(validUrl).hostname,
-          destinationUrl: validUrl,
-          createdAt: nowIso,
-          clicks: [],
-        });
-      } else if (item && typeof item === 'object') {
-        const record = item as { label?: unknown; url?: unknown };
-        const rawUrl = record.url;
-        if (typeof rawUrl === 'string' && !rawUrl.trim()) continue;
-        const validUrl = normalizeHttpUrl(rawUrl);
-        if (!validUrl) {
-          return { error: 'Each link must be a valid http:// or https:// URL.' };
-        }
-        const label = sanitizeText(record.label, 100) || new URL(validUrl).hostname;
-        links.push({
-          id: crypto.randomUUID(),
-          token: generateToken(10),
-          label,
-          destinationUrl: validUrl,
-          createdAt: nowIso,
-          clicks: [],
-        });
-      }
-    }
-  }
-
-  const email: TrackedEmail = {
-    id: crypto.randomUUID(),
-    token: generateToken(12),
-    recipient,
-    recipientName,
-    subject,
-    campaign,
-    notes,
-    source: input.source,
-    createdAt: nowIso,
-    opens: [],
-    links,
-  };
-
-  return { email };
-}
-
-function escapeCsvCell(value: string | number): string {
-  const str = String(value ?? '');
-  const safe = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
-  if (/[",\r\n]/.test(safe)) {
-    return `"${safe.replace(/"/g, '""')}"`;
-  }
-  return safe;
-}
-
-function verifyConnectorApiKey(req: Request, res: Response, next: NextFunction): void {
+async function resolveConnectorKey(req: Request): Promise<VerifiedConnectorKey | null> {
   const authHeader = req.headers.authorization;
   const apiKeyHeader = req.headers['x-api-key'];
   let candidate = '';
@@ -607,26 +316,109 @@ function verifyConnectorApiKey(req: Request, res: Response, next: NextFunction):
   }
 
   if (!candidate || candidate.length < 16 || candidate.length > 128) {
-    res.status(401).json({ error: 'Missing or invalid API key. Pass Authorization: Bearer <key> or X-API-Key.' });
-    return;
+    return null;
   }
 
-  const candidateHash = Buffer.from(sha256Hex(candidate), 'hex');
-  const matched = store.apiKeys.find((k) => {
-    if (k.revoked) return false;
-    const storedBuf = Buffer.from(k.keyHash, 'hex');
-    if (storedBuf.length !== candidateHash.length) return false;
-    return crypto.timingSafeEqual(storedBuf, candidateHash);
-  });
-
-  if (!matched) {
-    res.status(401).json({ error: 'API key is invalid or revoked.' });
-    return;
+  const keyHash = sha256Hex(candidate);
+  const keyDoc = await fsGetDoc(`connectorKeys/${keyHash}`);
+  if (!keyDoc || keyDoc.revoked === true || typeof keyDoc.ownerUid !== 'string') {
+    return null;
   }
 
-  matched.lastUsedAt = new Date().toISOString();
-  saveStore(store);
-  next();
+  // Update lastUsedAt timestamp best-effort
+  void fsCommit([
+    {
+      docPath: `connectorKeys/${keyHash}`,
+      fields: {},
+      updateMask: ['lastUsedAt'],
+      serverTimestampFields: ['lastUsedAt'],
+      exists: true,
+    },
+  ]);
+
+  return { keyHash, ownerUid: keyDoc.ownerUid };
+}
+
+interface SnapshotEmailSummary {
+  id: string;
+  recipient: string;
+  recipientName: string;
+  subject: string;
+  campaign: string;
+  status: string;
+  views: number;
+  clicks: number;
+  lastOpenedAt: string;
+  createdAt: string;
+}
+
+async function updateConnectorSnapshot(
+  keyHash: string,
+  ownerUid: string,
+  updater: (current: {
+    totalTracked: number;
+    openedEmails: number;
+    totalViews: number;
+    totalClicks: number;
+    recentEmails: SnapshotEmailSummary[];
+  }) => {
+    totalTracked: number;
+    openedEmails: number;
+    totalViews: number;
+    totalClicks: number;
+    recentEmails: SnapshotEmailSummary[];
+  }
+): Promise<void> {
+  if (!/^[a-f0-9]{64}$/.test(keyHash)) return;
+  const snapPath = `connectorKeys/${keyHash}/snapshots/latest`;
+  const existing = await fsGetDoc(snapPath);
+  const current = {
+    totalTracked: typeof existing?.totalTracked === 'number' ? existing.totalTracked : 0,
+    openedEmails: typeof existing?.openedEmails === 'number' ? existing.openedEmails : 0,
+    totalViews: typeof existing?.totalViews === 'number' ? existing.totalViews : 0,
+    totalClicks: typeof existing?.totalClicks === 'number' ? existing.totalClicks : 0,
+    recentEmails: Array.isArray(existing?.recentEmails)
+      ? (existing.recentEmails as SnapshotEmailSummary[]).slice(0, 50)
+      : [],
+  };
+
+  const next = updater(current);
+  const trimmedRecent = next.recentEmails.slice(0, 50);
+
+  if (existing) {
+    await fsCommit([
+      {
+        docPath: snapPath,
+        fields: {
+          totalTracked: next.totalTracked,
+          openedEmails: next.openedEmails,
+          totalViews: next.totalViews,
+          totalClicks: next.totalClicks,
+          recentEmails: trimmedRecent,
+        },
+        updateMask: ['totalTracked', 'openedEmails', 'totalViews', 'totalClicks', 'recentEmails', 'updatedAt'],
+        serverTimestampFields: ['updatedAt'],
+        exists: true,
+      },
+    ]);
+  } else {
+    await fsCommit([
+      {
+        docPath: snapPath,
+        fields: {
+          ownerUid,
+          keyHash,
+          totalTracked: next.totalTracked,
+          openedEmails: next.openedEmails,
+          totalViews: next.totalViews,
+          totalClicks: next.totalClicks,
+          recentEmails: trimmedRecent,
+        },
+        serverTimestampFields: ['updatedAt'],
+        exists: false,
+      },
+    ]);
+  }
 }
 
 export function createTrackingApp(): Express {
@@ -635,31 +427,88 @@ export function createTrackingApp(): Express {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
-  // 1. PUBLIC TRACKING PIXEL ENDPOINT (1x1 transparent GIF)
-  app.get(['/t/:token.gif', '/t/:token'], (req: Request, res: Response) => {
-    const rawToken = String(req.params.token || '').replace(/\.gif$/i, '');
-    if (/^[A-Za-z0-9_-]{8,64}$/.test(rawToken)) {
-      const email = store.emails.find((e) => e.token === rawToken);
-      if (email) {
-        const ua = req.get('user-agent') || '';
-        const parsed = parseUserAgent(ua);
-        const isTest = req.query.test === '1';
-        const ageMs = Date.now() - Date.parse(email.createdAt);
-        const isSelfPreview = !isTest && ageMs < store.settings.ignoreInitialSeconds * 1000;
+  // Public server info (returns active detected base URL)
+  app.get('/api/server-info', (req: Request, res: Response) => {
+    res.json({
+      detectedBaseUrl: getDetectedBaseUrl(req),
+    });
+  });
 
-        const event: OpenEvent = {
-          id: crypto.randomUUID(),
-          timestamp: new Date().toISOString(),
-          client: isTest ? 'Live Verification Test' : parsed.client,
-          device: isTest ? 'Desktop' : parsed.device,
-          isProxy: isTest ? false : parsed.isProxy,
-          isSelfPreview,
-          isTest,
-          ipHash: hashClientIp(req),
-        };
-        email.opens.push(event);
-        saveStore(store);
+  // 1. PUBLIC 1x1 TRANSPARENT GIF TRACKING PIXEL
+  app.get(['/t/:token.gif', '/t/:token'], async (req: Request, res: Response) => {
+    const rawToken = String(req.params.token || '').replace(/\.gif$/i, '');
+
+    try {
+      if (/^[A-Za-z0-9_-]{12,64}$/.test(rawToken)) {
+        const pixelDoc = await fsGetDoc(`pixelTokens/${rawToken}`);
+        if (
+          pixelDoc &&
+          typeof pixelDoc.ownerUid === 'string' &&
+          typeof pixelDoc.emailId === 'string'
+        ) {
+          const ua = req.get('user-agent') || '';
+          const parsed = parseUserAgent(ua);
+          const isTest = req.query.test === '1';
+          const ignoreSec = typeof pixelDoc.ignoreInitialSeconds === 'number' ? pixelDoc.ignoreInitialSeconds : 5;
+          const createdMs = typeof pixelDoc.createdAt === 'string' ? Date.parse(pixelDoc.createdAt) : 0;
+          const isSelfPreview = !isTest && createdMs > 0 && Date.now() - createdMs < ignoreSec * 1000;
+
+          const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
+          await fsCommit([
+            {
+              docPath: `trackingEvents/${eventId}`,
+              fields: {
+                id: eventId,
+                ownerUid: pixelDoc.ownerUid,
+                emailId: pixelDoc.emailId,
+                token: rawToken,
+                type: 'open',
+                client: isTest ? 'Live Verification Test' : parsed.client,
+                device: isTest ? 'Desktop' : parsed.device,
+                isProxy: isTest ? false : parsed.isProxy,
+                isSelfPreview,
+                isTest,
+                ipHash: hashClientIp(req),
+                linkId: '',
+                linkLabel: '',
+              },
+              serverTimestampFields: ['timestamp'],
+              exists: false,
+            },
+          ]);
+
+          if (
+            !isSelfPreview &&
+            typeof pixelDoc.connectorKeyHash === 'string' &&
+            pixelDoc.connectorKeyHash.length === 64
+          ) {
+            const nowIso = new Date().toISOString();
+            await updateConnectorSnapshot(pixelDoc.connectorKeyHash, pixelDoc.ownerUid, (cur) => {
+              let newlyOpened = false;
+              const updatedRecent = cur.recentEmails.map((item) => {
+                if (item.id === pixelDoc.emailId) {
+                  if (item.views === 0 && item.clicks === 0) newlyOpened = true;
+                  return {
+                    ...item,
+                    views: item.views + 1,
+                    status: item.clicks > 0 ? 'clicked' : 'opened',
+                    lastOpenedAt: nowIso,
+                  };
+                }
+                return item;
+              });
+              return {
+                ...cur,
+                totalViews: cur.totalViews + 1,
+                openedEmails: cur.openedEmails + (newlyOpened ? 1 : 0),
+                recentEmails: updatedRecent,
+              };
+            });
+          }
+        }
       }
+    } catch (err) {
+      console.error('Pixel tracking error:', err);
     }
 
     res.status(200);
@@ -675,60 +524,88 @@ export function createTrackingApp(): Express {
   });
 
   // 2. PUBLIC TRACKED LINK REDIRECT ENDPOINT
-  app.get('/c/:linkToken', (req: Request, res: Response) => {
+  app.get('/c/:linkToken', async (req: Request, res: Response) => {
     const linkToken = String(req.params.linkToken || '');
-    if (!/^[A-Za-z0-9_-]{8,64}$/.test(linkToken)) {
+    if (!/^[A-Za-z0-9_-]{12,64}$/.test(linkToken)) {
       res.status(404).type('text/plain').send('Tracking link not found.');
       return;
     }
 
-    let matchedLink: TrackedLink | null = null;
-    for (const email of store.emails) {
-      const found = email.links.find((l) => l.token === linkToken);
-      if (found) {
-        matchedLink = found;
-        break;
+    try {
+      const linkDoc = await fsGetDoc(`linkTokens/${linkToken}`);
+      if (!linkDoc || typeof linkDoc.destinationUrl !== 'string') {
+        res.status(404).type('text/plain').send('Tracking link not found.');
+        return;
       }
+
+      const safeTarget = normalizeHttpUrl(linkDoc.destinationUrl);
+      if (!safeTarget) {
+        res.status(400).type('text/plain').send('Invalid destination URL.');
+        return;
+      }
+
+      if (typeof linkDoc.ownerUid === 'string' && typeof linkDoc.emailId === 'string') {
+        const parsed = parseUserAgent(req.get('user-agent') || '');
+        const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
+        await fsCommit([
+          {
+            docPath: `trackingEvents/${eventId}`,
+            fields: {
+              id: eventId,
+              ownerUid: linkDoc.ownerUid,
+              emailId: linkDoc.emailId,
+              token: linkToken,
+              type: 'click',
+              client: parsed.client,
+              device: parsed.device,
+              isProxy: false,
+              isSelfPreview: false,
+              isTest: false,
+              ipHash: hashClientIp(req),
+              linkId: typeof linkDoc.linkId === 'string' ? linkDoc.linkId : '',
+              linkLabel: typeof linkDoc.label === 'string' ? linkDoc.label : '',
+            },
+            serverTimestampFields: ['timestamp'],
+            exists: false,
+          },
+        ]);
+
+        if (typeof linkDoc.connectorKeyHash === 'string' && linkDoc.connectorKeyHash.length === 64) {
+          await updateConnectorSnapshot(linkDoc.connectorKeyHash, linkDoc.ownerUid, (cur) => {
+            const updatedRecent = cur.recentEmails.map((item) =>
+              item.id === linkDoc.emailId
+                ? { ...item, clicks: item.clicks + 1, status: 'clicked' }
+                : item
+            );
+            return {
+              ...cur,
+              totalClicks: cur.totalClicks + 1,
+              recentEmails: updatedRecent,
+            };
+          });
+        }
+      }
+
+      res.set('Cache-Control', 'no-store');
+      res.redirect(302, safeTarget);
+    } catch (err) {
+      console.error('Link redirect error:', err);
+      res.status(500).type('text/plain').send('Unable to process redirect.');
     }
-
-    if (!matchedLink) {
-      res.status(404).type('text/plain').send('Tracking link not found.');
-      return;
-    }
-
-    const safeTarget = normalizeHttpUrl(matchedLink.destinationUrl);
-    if (!safeTarget) {
-      res.status(400).type('text/plain').send('Invalid destination URL.');
-      return;
-    }
-
-    const parsed = parseUserAgent(req.get('user-agent') || '');
-    const clickEvent: ClickEvent = {
-      id: crypto.randomUUID(),
-      timestamp: new Date().toISOString(),
-      client: parsed.client,
-      device: parsed.device,
-      ipHash: hashClientIp(req),
-    };
-    matchedLink.clicks.push(clickEvent);
-    saveStore(store);
-
-    res.set('Cache-Control', 'no-store');
-    res.redirect(302, safeTarget);
   });
 
-  // 3. MUSE AI EXTERNAL CONNECTOR API
+  // 3. MUSE AI OPENAPI SCHEMA
   app.get('/api/connect/openapi.json', (req: Request, res: Response) => {
-    const { effectiveBaseUrl } = getEffectiveConfig(req);
+    const baseUrl = getDetectedBaseUrl(req);
     res.json({
       openapi: '3.1.0',
       info: {
         title: 'BeaconMail Email Tracking Connector for Muse AI',
-        version: '1.0.0',
+        version: '2.0.0',
         description:
-          'Generate 1x1 email open-tracking pixels and tracked links before sending emails from Muse AI, and query real-time recipient open/click analytics.',
+          'Generate per-user 1x1 email open-tracking pixels and tracked links before sending emails from Muse AI, and query real-time recipient open/click analytics.',
       },
-      servers: [{ url: effectiveBaseUrl }],
+      servers: [{ url: baseUrl }],
       components: {
         securitySchemes: {
           BearerAuth: {
@@ -781,7 +658,7 @@ export function createTrackingApp(): Express {
         '/api/connect/stats': {
           get: {
             operationId: 'getEmailTrackingStats',
-            summary: 'Retrieve open rates, view counts, and click metrics for tracked emails',
+            summary: 'Retrieve open rates, view counts, and click metrics for your private tracked emails',
             parameters: [
               { name: 'campaign', in: 'query', required: false, schema: { type: 'string' } },
               { name: 'limit', in: 'query', required: false, schema: { type: 'integer', default: 50 } },
@@ -795,277 +672,189 @@ export function createTrackingApp(): Express {
     });
   });
 
-  app.post('/api/connect/create-tracker', verifyConnectorApiKey, (req: Request, res: Response) => {
-    const body = req.body as Record<string, unknown>;
-    const result = createTrackedEmailRecord({
-      recipient: body?.recipient,
-      recipientName: body?.recipientName,
-      subject: body?.subject,
-      campaign: body?.campaign,
-      notes: body?.notes,
-      links: body?.links,
-      source: 'muse-api',
-    });
-
-    if (result.error || !result.email) {
-      res.status(400).json({ error: result.error || 'Invalid payload.' });
+  // 4. MUSE AI CREATE TRACKER ENDPOINT (Per-User Isolated via Hashed API Key)
+  app.post('/api/connect/create-tracker', async (req: Request, res: Response) => {
+    const auth = await resolveConnectorKey(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Invalid or revoked API key. Generate a personal key in Muse AI Connect.' });
       return;
     }
 
-    store.emails.unshift(result.email);
-    saveStore(store);
+    const body = req.body as Record<string, unknown>;
+    const recipient = sanitizeText(body?.recipient, 254);
+    const subject = sanitizeText(body?.subject, 240);
+    if (!recipient) {
+      res.status(400).json({ error: 'Recipient email is required.' });
+      return;
+    }
+    if (!subject) {
+      res.status(400).json({ error: 'Email subject is required.' });
+      return;
+    }
 
-    const { effectiveBaseUrl } = getEffectiveConfig(req);
-    const computed = computeEmail(result.email, effectiveBaseUrl);
-    res.status(201).json({
-      id: computed.id,
-      token: computed.token,
-      recipient: computed.recipient,
-      subject: computed.subject,
-      campaign: computed.campaign,
-      pixelUrl: computed.pixelUrl,
-      pixelHtml: computed.pixelHtml,
-      links: computed.computedLinks.map((l) => ({
-        label: l.label,
-        originalUrl: l.destinationUrl,
-        trackedUrl: l.trackedUrl,
-      })),
-    });
-  });
+    const recipientName = sanitizeText(body?.recipientName, 120);
+    const campaign = sanitizeText(body?.campaign, 100) || 'Muse AI Outreach';
+    const notes = sanitizeText(body?.notes, 500);
 
-  app.get('/api/connect/stats', verifyConnectorApiKey, (req: Request, res: Response) => {
-    const campaignFilter = typeof req.query.campaign === 'string' ? req.query.campaign.trim().toLowerCase() : '';
-    const limitRaw = Number(req.query.limit);
-    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.round(limitRaw))) : 50;
+    const emailId = `em_${crypto.randomBytes(12).toString('hex')}`;
+    const pixelToken = generateToken(14);
+    const nowIso = new Date().toISOString();
+    const baseUrl = getDetectedBaseUrl(req);
 
-    const payload = buildDashboardPayload(req);
-    const filtered = campaignFilter
-      ? payload.emails.filter((e) => e.campaign.toLowerCase() === campaignFilter)
-      : payload.emails;
+    const parsedLinks: Array<{
+      id: string;
+      token: string;
+      label: string;
+      destinationUrl: string;
+      createdAt: string;
+    }> = [];
 
-    res.json({
-      summary: payload.metrics,
-      count: filtered.length,
-      emails: filtered.slice(0, limit).map((e) => ({
-        id: e.id,
-        recipient: e.recipient,
-        recipientName: e.recipientName,
-        subject: e.subject,
-        campaign: e.campaign,
-        status: e.status,
-        views: e.validOpenCount,
-        uniqueViewers: e.uniqueViewerCount,
-        clicks: e.totalClickCount,
-        firstOpenedAt: e.firstOpenedAt,
-        lastOpenedAt: e.lastOpenedAt,
-        createdAt: e.createdAt,
-      })),
-    });
-  });
-
-  // 4. DASHBOARD APPLICATION API
-  app.get('/api/dashboard', (req: Request, res: Response) => {
-    res.json(buildDashboardPayload(req));
-  });
-
-  app.patch('/api/config', (req: Request, res: Response) => {
-    const body = req.body as { customBaseUrl?: unknown; ignoreInitialSeconds?: unknown };
-
-    if (typeof body.customBaseUrl === 'string') {
-      const trimmed = body.customBaseUrl.trim();
-      if (trimmed === '') {
-        store.settings.customBaseUrl = '';
-      } else {
-        const valid = normalizeBaseUrl(trimmed);
-        if (!valid) {
-          res.status(400).json({ error: 'Public tracking base URL must be a valid http:// or https:// URL.' });
+    if (Array.isArray(body?.links)) {
+      for (const item of body.links.slice(0, 15)) {
+        const rawUrl = typeof item === 'string' ? item : (item as { url?: unknown })?.url;
+        if (typeof rawUrl === 'string' && !rawUrl.trim()) continue;
+        const validUrl = normalizeHttpUrl(rawUrl);
+        if (!validUrl) {
+          res.status(400).json({ error: 'Each link must be a valid http:// or https:// URL.' });
           return;
         }
-        store.settings.customBaseUrl = valid;
+        const rawLabel = typeof item === 'object' && item ? (item as { label?: unknown }).label : '';
+        parsedLinks.push({
+          id: `lk_${crypto.randomBytes(8).toString('hex')}`,
+          token: generateToken(12),
+          label: sanitizeText(rawLabel, 100) || new URL(validUrl).hostname,
+          destinationUrl: validUrl,
+          createdAt: nowIso,
+        });
       }
     }
 
-    if (typeof body.ignoreInitialSeconds === 'number' && Number.isFinite(body.ignoreInitialSeconds)) {
-      store.settings.ignoreInitialSeconds = Math.max(0, Math.min(60, Math.round(body.ignoreInitialSeconds)));
-    }
-
-    saveStore(store);
-    res.json(getEffectiveConfig(req));
-  });
-
-  app.post('/api/emails', (req: Request, res: Response) => {
-    const body = req.body as Record<string, unknown>;
-    const result = createTrackedEmailRecord({
-      recipient: body?.recipient,
-      recipientName: body?.recipientName,
-      subject: body?.subject,
-      campaign: body?.campaign,
-      notes: body?.notes,
-      links: body?.links,
-      source: 'dashboard',
-    });
-
-    if (result.error || !result.email) {
-      res.status(400).json({ error: result.error || 'Invalid tracker data.' });
-      return;
-    }
-
-    store.emails.unshift(result.email);
-    saveStore(store);
-
-    const { effectiveBaseUrl } = getEffectiveConfig(req);
-    res.status(201).json(computeEmail(result.email, effectiveBaseUrl));
-  });
-
-  app.post('/api/emails/batch', (req: Request, res: Response) => {
-    const body = req.body as {
-      recipients?: unknown;
-      subject?: unknown;
-      campaign?: unknown;
-      links?: unknown;
-    };
-
-    if (!Array.isArray(body?.recipients) || body.recipients.length === 0) {
-      res.status(400).json({ error: 'Provide at least one recipient.' });
-      return;
-    }
-    if (body.recipients.length > 200) {
-      res.status(400).json({ error: 'Batch limit is 200 recipients per request.' });
-      return;
-    }
-
-    const created: TrackedEmail[] = [];
-    for (const item of body.recipients) {
-      const entry =
-        typeof item === 'string'
-          ? { recipient: item, recipientName: '', subject: body.subject }
-          : (item as { recipient?: unknown; recipientName?: unknown; subject?: unknown });
-
-      const result = createTrackedEmailRecord({
-        recipient: entry.recipient,
-        recipientName: entry.recipientName,
-        subject: entry.subject || body.subject,
-        campaign: body.campaign,
-        links: body.links,
-        source: 'batch-csv',
-      });
-
-      if (result.error || !result.email) {
-        res.status(400).json({ error: result.error || 'Invalid batch entry.' });
-        return;
-      }
-      created.push(result.email);
-    }
-
-    store.emails.unshift(...created);
-    saveStore(store);
-
-    const { effectiveBaseUrl } = getEffectiveConfig(req);
-    res.status(201).json({
-      count: created.length,
-      emails: created.map((e) => computeEmail(e, effectiveBaseUrl)),
-    });
-  });
-
-  app.delete('/api/emails/:id', (req: Request, res: Response) => {
-    const id = String(req.params.id || '');
-    const index = store.emails.findIndex((e) => e.id === id);
-    if (index === -1) {
-      res.status(404).json({ error: 'Tracked email not found.' });
-      return;
-    }
-    store.emails.splice(index, 1);
-    saveStore(store);
-    res.status(204).end();
-  });
-
-  app.get('/api/keys', (_req: Request, res: Response) => {
-    const safeKeys: ApiKeySummary[] = store.apiKeys.map(({ keyHash: _hash, ...rest }) => rest);
-    res.json({ keys: safeKeys });
-  });
-
-  app.post('/api/keys', (req: Request, res: Response) => {
-    const name = sanitizeText((req.body as { name?: unknown })?.name, 80) || 'Muse AI Connector';
-    const rawSecret = `bm_live_${crypto.randomBytes(24).toString('hex')}`;
-    const prefix = rawSecret.slice(0, 14);
-    const keyRecord: StoredApiKey = {
-      id: crypto.randomUUID(),
-      name,
-      prefix,
-      keyHash: sha256Hex(rawSecret),
-      createdAt: new Date().toISOString(),
-      lastUsedAt: null,
-      revoked: false,
-    };
-
-    store.apiKeys.unshift(keyRecord);
-    saveStore(store);
-
-    const { keyHash: _omit, ...safeSummary } = keyRecord;
-    res.status(201).json({
-      key: safeSummary,
-      secretKey: rawSecret,
-    });
-  });
-
-  app.delete('/api/keys/:id', (req: Request, res: Response) => {
-    const id = String(req.params.id || '');
-    const found = store.apiKeys.find((k) => k.id === id);
-    if (!found) {
-      res.status(404).json({ error: 'API key not found.' });
-      return;
-    }
-    found.revoked = true;
-    saveStore(store);
-    res.status(204).end();
-  });
-
-  app.get('/api/export.csv', (req: Request, res: Response) => {
-    const payload = buildDashboardPayload(req);
-    const headers = [
-      'Recipient',
-      'Name',
-      'Subject',
-      'Campaign',
-      'Source',
-      'Status',
-      'Views',
-      'Unique Viewers',
-      'Image Proxy Opens',
-      'Link Clicks',
-      'First Opened At',
-      'Last Opened At',
-      'Created At',
-      'Pixel URL',
+    const writes: CommitWrite[] = [
+      {
+        docPath: `museTrackers/${emailId}`,
+        fields: {
+          id: emailId,
+          ownerUid: auth.ownerUid,
+          token: pixelToken,
+          recipient,
+          recipientName,
+          subject,
+          campaign,
+          notes,
+          source: 'muse-api',
+          links: parsedLinks,
+          connectorKeyHash: auth.keyHash,
+        },
+        serverTimestampFields: ['createdAt'],
+        exists: false,
+      },
+      {
+        docPath: `pixelTokens/${pixelToken}`,
+        fields: {
+          token: pixelToken,
+          ownerUid: auth.ownerUid,
+          emailId,
+          connectorKeyHash: auth.keyHash,
+          ignoreInitialSeconds: 5,
+        },
+        serverTimestampFields: ['createdAt'],
+        exists: false,
+      },
+      ...parsedLinks.map((lnk) => ({
+        docPath: `linkTokens/${lnk.token}`,
+        fields: {
+          linkToken: lnk.token,
+          ownerUid: auth.ownerUid,
+          emailId,
+          linkId: lnk.id,
+          label: lnk.label,
+          destinationUrl: lnk.destinationUrl,
+          connectorKeyHash: auth.keyHash,
+        },
+        serverTimestampFields: ['createdAt'],
+        exists: false,
+      })),
     ];
 
-    const rows = payload.emails.map((e) =>
-      [
-        e.recipient,
-        e.recipientName,
-        e.subject,
-        e.campaign,
-        e.source,
-        e.status,
-        e.validOpenCount,
-        e.uniqueViewerCount,
-        e.proxyOpenCount,
-        e.totalClickCount,
-        e.firstOpenedAt || '',
-        e.lastOpenedAt || '',
-        e.createdAt,
-        e.pixelUrl,
-      ]
-        .map(escapeCsvCell)
-        .join(',')
-    );
+    const ok = await fsCommit(writes);
+    if (!ok) {
+      res.status(500).json({ error: 'Failed to persist tracker to database.' });
+      return;
+    }
 
-    const csv = [headers.join(','), ...rows].join('\r\n');
-    res.set({
-      'Content-Type': 'text/csv; charset=utf-8',
-      'Content-Disposition': 'attachment; filename="beaconmail-tracking-export.csv"',
+    await updateConnectorSnapshot(auth.keyHash, auth.ownerUid, (cur) => ({
+      ...cur,
+      totalTracked: cur.totalTracked + 1,
+      recentEmails: [
+        {
+          id: emailId,
+          recipient,
+          recipientName,
+          subject,
+          campaign,
+          status: 'unopened',
+          views: 0,
+          clicks: 0,
+          lastOpenedAt: '',
+          createdAt: nowIso,
+        },
+        ...cur.recentEmails,
+      ].slice(0, 50),
+    }));
+
+    const pixelUrl = `${baseUrl}/t/${pixelToken}.gif`;
+    const pixelHtml = `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;opacity:0;" />`;
+
+    res.status(201).json({
+      id: emailId,
+      token: pixelToken,
+      recipient,
+      subject,
+      campaign,
+      pixelUrl,
+      pixelHtml,
+      links: parsedLinks.map((l) => ({
+        label: l.label,
+        originalUrl: l.destinationUrl,
+        trackedUrl: `${baseUrl}/c/${l.token}`,
+      })),
     });
-    res.send(csv);
+  });
+
+  // 5. MUSE AI STATS ENDPOINT (Per-User Isolated via Hashed API Key)
+  app.get('/api/connect/stats', async (req: Request, res: Response) => {
+    const auth = await resolveConnectorKey(req);
+    if (!auth) {
+      res.status(401).json({ error: 'Invalid or revoked API key. Generate a personal key in Muse AI Connect.' });
+      return;
+    }
+
+    const campaignFilter = typeof req.query.campaign === 'string' ? req.query.campaign.trim().toLowerCase() : '';
+    const limitRaw = Number(req.query.limit);
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(50, Math.round(limitRaw))) : 50;
+
+    const snap = await fsGetDoc(`connectorKeys/${auth.keyHash}/snapshots/latest`);
+    const totalTracked = typeof snap?.totalTracked === 'number' ? snap.totalTracked : 0;
+    const openedEmails = typeof snap?.openedEmails === 'number' ? snap.openedEmails : 0;
+    const totalViews = typeof snap?.totalViews === 'number' ? snap.totalViews : 0;
+    const totalClicks = typeof snap?.totalClicks === 'number' ? snap.totalClicks : 0;
+    const recent = Array.isArray(snap?.recentEmails) ? (snap.recentEmails as SnapshotEmailSummary[]) : [];
+
+    const filtered = campaignFilter
+      ? recent.filter((e) => (e.campaign || '').toLowerCase() === campaignFilter)
+      : recent;
+
+    res.json({
+      summary: {
+        totalTracked,
+        openedEmails,
+        openRate: totalTracked > 0 ? Math.round((openedEmails / totalTracked) * 1000) / 10 : 0,
+        totalViews,
+        totalClicks,
+      },
+      count: filtered.length,
+      emails: filtered.slice(0, limit),
+    });
   });
 
   return app;

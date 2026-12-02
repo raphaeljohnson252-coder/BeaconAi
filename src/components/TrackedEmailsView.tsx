@@ -9,6 +9,7 @@ interface TrackedEmailsViewProps {
   onSelectEmail: (emailId: string) => void;
   onNavigateCreate: () => void;
   onTestOpen: (token: string) => Promise<void>;
+  onExportCsv: () => void;
 }
 
 type StatusFilter = 'all' | 'opened' | 'clicked' | 'unopened';
@@ -19,6 +20,7 @@ export function TrackedEmailsView({
   onSelectEmail,
   onNavigateCreate,
   onTestOpen,
+  onExportCsv,
 }: TrackedEmailsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
@@ -133,13 +135,14 @@ export function TrackedEmailsView({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
-          <a
-            href="/api/export.csv"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0"
+          <button
+            type="button"
+            onClick={onExportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
-          </a>
+          </button>
         </div>
       </div>
 

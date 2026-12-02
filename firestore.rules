@@ -1,0 +1,368 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // =========================================================================
+    // Global Hardened Primitives
+    // =========================================================================
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidToken(tok) {
+      return tok is string && tok.size() >= 12 && tok.size() <= 64 && tok.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidKeyHash(hash) {
+      return hash is string && hash.size() == 64 && hash.matches('^[a-f0-9]{64}$');
+    }
+
+    function isValidOptionalKeyHash(hash) {
+      return hash is string && (hash == '' || isValidKeyHash(hash));
+    }
+
+    function isValidHttpUrl(url) {
+      return url is string && url.size() >= 8 && url.size() <= 2048 && url.matches('^https?://.+');
+    }
+
+    function isValidOptionalHttpUrl(url) {
+      return url is string && (url == '' || (url.size() <= 512 && url.matches('^https?://.+')));
+    }
+
+    function hasActiveConnectorKey(keyHash, ownerUid) {
+      return isValidKeyHash(keyHash) &&
+        exists(/databases/$(database)/documents/connectorKeys/$(keyHash)) &&
+        get(/databases/$(database)/documents/connectorKeys/$(keyHash)).data.revoked == false &&
+        get(/databases/$(database)/documents/connectorKeys/$(keyHash)).data.ownerUid == ownerUid;
+    }
+
+    // =========================================================================
+    // Validation Blueprints
+    // =========================================================================
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll([
+          'uid', 'email', 'displayName', 'customBaseUrl', 'ignoreInitialSeconds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'uid', 'email', 'displayName', 'customBaseUrl', 'ignoreInitialSeconds', 'createdAt', 'updatedAt'
+        ]) &&
+        data.uid is string && data.uid == userId && isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 254 &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        isValidOptionalHttpUrl(data.customBaseUrl) &&
+        data.ignoreInitialSeconds is int && data.ignoreInitialSeconds >= 0 && data.ignoreInitialSeconds <= 60 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidTrackedEmail(data, emailId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'token', 'recipient', 'recipientName', 'subject',
+          'campaign', 'notes', 'source', 'links', 'connectorKeyHash', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'token', 'recipient', 'recipientName', 'subject',
+          'campaign', 'notes', 'source', 'links', 'connectorKeyHash', 'createdAt'
+        ]) &&
+        data.id is string && data.id == emailId && isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        isValidToken(data.token) &&
+        data.recipient is string && data.recipient.size() >= 1 && data.recipient.size() <= 254 &&
+        data.recipientName is string && data.recipientName.size() <= 120 &&
+        data.subject is string && data.subject.size() >= 1 && data.subject.size() <= 240 &&
+        data.campaign is string && data.campaign.size() >= 1 && data.campaign.size() <= 100 &&
+        data.notes is string && data.notes.size() <= 500 &&
+        data.source is string && data.source in ['dashboard', 'muse-api', 'batch-csv'] &&
+        data.links is list && data.links.size() <= 15 &&
+        (data.links.size() == 0 || data.links[0] is map) &&
+        isValidOptionalKeyHash(data.connectorKeyHash) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidPixelToken(data, tok) {
+      return data.keys().hasAll([
+          'token', 'ownerUid', 'emailId', 'connectorKeyHash', 'ignoreInitialSeconds', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'token', 'ownerUid', 'emailId', 'connectorKeyHash', 'ignoreInitialSeconds', 'createdAt'
+        ]) &&
+        data.token is string && data.token == tok && isValidToken(data.token) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.emailId) &&
+        isValidOptionalKeyHash(data.connectorKeyHash) &&
+        data.ignoreInitialSeconds is int && data.ignoreInitialSeconds >= 0 && data.ignoreInitialSeconds <= 60 &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidLinkToken(data, tok) {
+      return data.keys().hasAll([
+          'linkToken', 'ownerUid', 'emailId', 'linkId', 'label', 'destinationUrl', 'connectorKeyHash', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'linkToken', 'ownerUid', 'emailId', 'linkId', 'label', 'destinationUrl', 'connectorKeyHash', 'createdAt'
+        ]) &&
+        data.linkToken is string && data.linkToken == tok && isValidToken(data.linkToken) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.emailId) &&
+        isValidId(data.linkId) &&
+        data.label is string && data.label.size() <= 100 &&
+        isValidHttpUrl(data.destinationUrl) &&
+        isValidOptionalKeyHash(data.connectorKeyHash) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTrackingEvent(data, eventId) {
+      return data.keys().hasAll([
+          'id', 'ownerUid', 'emailId', 'token', 'type', 'client', 'device',
+          'isProxy', 'isSelfPreview', 'isTest', 'ipHash', 'linkId', 'linkLabel', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'ownerUid', 'emailId', 'token', 'type', 'client', 'device',
+          'isProxy', 'isSelfPreview', 'isTest', 'ipHash', 'linkId', 'linkLabel', 'timestamp'
+        ]) &&
+        data.id is string && data.id == eventId && isValidId(data.id) &&
+        isValidId(data.ownerUid) &&
+        isValidId(data.emailId) &&
+        isValidToken(data.token) &&
+        data.type is string && data.type in ['open', 'click'] &&
+        data.client is string && data.client.size() <= 80 &&
+        data.device is string && data.device in ['Desktop', 'Mobile', 'Proxy', 'Unknown'] &&
+        data.isProxy is bool &&
+        data.isSelfPreview is bool &&
+        data.isTest is bool &&
+        data.ipHash is string && data.ipHash.size() <= 32 &&
+        data.linkId is string && data.linkId.size() <= 128 &&
+        data.linkLabel is string && data.linkLabel.size() <= 100 &&
+        data.timestamp is timestamp;
+    }
+
+    function isValidConnectorKey(data, hash) {
+      return data.keys().hasAll(['keyHash', 'ownerUid', 'name', 'prefix', 'revoked', 'createdAt']) &&
+        data.keys().hasOnly(['keyHash', 'ownerUid', 'name', 'prefix', 'revoked', 'createdAt', 'lastUsedAt']) &&
+        data.keyHash is string && data.keyHash == hash && isValidKeyHash(data.keyHash) &&
+        isValidId(data.ownerUid) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 80 &&
+        data.prefix is string && data.prefix.size() >= 8 && data.prefix.size() <= 24 &&
+        data.revoked is bool &&
+        data.createdAt is timestamp &&
+        (!('lastUsedAt' in data) || data.lastUsedAt == null || data.lastUsedAt is timestamp);
+    }
+
+    function isValidConnectorSnapshot(data, hash) {
+      return data.keys().hasAll([
+          'ownerUid', 'keyHash', 'totalTracked', 'openedEmails', 'totalViews', 'totalClicks', 'recentEmails', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'ownerUid', 'keyHash', 'totalTracked', 'openedEmails', 'totalViews', 'totalClicks', 'recentEmails', 'updatedAt'
+        ]) &&
+        isValidId(data.ownerUid) &&
+        data.keyHash is string && data.keyHash == hash && isValidKeyHash(data.keyHash) &&
+        data.totalTracked is int && data.totalTracked >= 0 &&
+        data.openedEmails is int && data.openedEmails >= 0 &&
+        data.totalViews is int && data.totalViews >= 0 &&
+        data.totalClicks is int && data.totalClicks >= 0 &&
+        data.recentEmails is list && data.recentEmails.size() <= 50 &&
+        (data.recentEmails.size() == 0 || data.recentEmails[0] is map) &&
+        data.updatedAt is timestamp;
+    }
+
+    // =========================================================================
+    // 1. Private User Profile & Settings
+    // =========================================================================
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow list: if false;
+      allow create: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserProfile(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().email == existing().email &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'customBaseUrl', 'ignoreInitialSeconds', 'updatedAt'
+        ]);
+      allow delete: if false;
+
+      // 2. Private Dashboard-Created Tracked Emails
+      match /emails/{emailId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(emailId);
+        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow create: if isVerifiedOwner(userId) &&
+          isValidId(userId) &&
+          isValidId(emailId) &&
+          isValidTrackedEmail(incoming(), emailId) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/users/$(userId));
+        allow update: if false;
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(emailId);
+      }
+    }
+
+    // =========================================================================
+    // 3. Muse AI API-Created Tracked Emails (Readable Only by Owner)
+    // =========================================================================
+    match /museTrackers/{emailId} {
+      allow get: if isVerifiedUser() && isValidId(emailId) && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(emailId) &&
+        isValidTrackedEmail(incoming(), emailId) &&
+        incoming().source == 'muse-api' &&
+        incoming().createdAt == request.time &&
+        hasActiveConnectorKey(incoming().connectorKeyHash, incoming().ownerUid);
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(emailId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // 4. PII-Free Pixel Token Lookup Registry
+    // =========================================================================
+    match /pixelTokens/{token} {
+      allow get: if isValidToken(token);
+      allow list: if false;
+      allow create: if isValidToken(token) &&
+        isValidPixelToken(incoming(), token) &&
+        incoming().createdAt == request.time &&
+        (
+          (isVerifiedUser() && incoming().ownerUid == request.auth.uid) ||
+          hasActiveConnectorKey(incoming().connectorKeyHash, incoming().ownerUid)
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidToken(token) && existing().ownerUid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // 5. PII-Free Link Redirect Token Registry
+    // =========================================================================
+    match /linkTokens/{linkToken} {
+      allow get: if isValidToken(linkToken);
+      allow list: if false;
+      allow create: if isValidToken(linkToken) &&
+        isValidLinkToken(incoming(), linkToken) &&
+        incoming().createdAt == request.time &&
+        (
+          (isVerifiedUser() && incoming().ownerUid == request.auth.uid) ||
+          hasActiveConnectorKey(incoming().connectorKeyHash, incoming().ownerUid)
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidToken(linkToken) && existing().ownerUid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // 6. Immutable Open & Click Tracking Events
+    // =========================================================================
+    match /trackingEvents/{eventId} {
+      allow get: if isVerifiedUser() && isValidId(eventId) && existing().ownerUid == request.auth.uid;
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isValidId(eventId) &&
+        isValidTrackingEvent(incoming(), eventId) &&
+        incoming().timestamp == request.time &&
+        (
+          (
+            incoming().type == 'open' &&
+            exists(/databases/$(database)/documents/pixelTokens/$(incoming().token)) &&
+            get(/databases/$(database)/documents/pixelTokens/$(incoming().token)).data.ownerUid == incoming().ownerUid &&
+            get(/databases/$(database)/documents/pixelTokens/$(incoming().token)).data.emailId == incoming().emailId
+          ) ||
+          (
+            incoming().type == 'click' &&
+            exists(/databases/$(database)/documents/linkTokens/$(incoming().token)) &&
+            get(/databases/$(database)/documents/linkTokens/$(incoming().token)).data.ownerUid == incoming().ownerUid &&
+            get(/databases/$(database)/documents/linkTokens/$(incoming().token)).data.emailId == incoming().emailId
+          )
+        );
+      allow update: if false;
+      allow delete: if isVerifiedUser() && isValidId(eventId) && existing().ownerUid == request.auth.uid;
+    }
+
+    // =========================================================================
+    // 7. SHA-256 Hashed Muse AI Connector Keys & Per-Key Stats Snapshot
+    // =========================================================================
+    match /connectorKeys/{keyHash} {
+      allow get: if isValidKeyHash(keyHash);
+      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow create: if isVerifiedUser() &&
+        isValidKeyHash(keyHash) &&
+        isValidConnectorKey(incoming(), keyHash) &&
+        incoming().ownerUid == request.auth.uid &&
+        incoming().revoked == false &&
+        incoming().createdAt == request.time;
+      allow update: if isValidKeyHash(keyHash) &&
+        isValidConnectorKey(incoming(), keyHash) &&
+        incoming().keyHash == existing().keyHash &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().createdAt == existing().createdAt &&
+        existing().revoked == false &&
+        (
+          (
+            isVerifiedUser() &&
+            existing().ownerUid == request.auth.uid &&
+            incoming().revoked == true &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['revoked'])
+          ) ||
+          (
+            incoming().revoked == false &&
+            incoming().lastUsedAt == request.time &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['lastUsedAt'])
+          )
+        );
+      allow delete: if false;
+
+      match /snapshots/{snapshotId} {
+        allow get: if isValidKeyHash(keyHash) &&
+          snapshotId == 'latest' &&
+          exists(/databases/$(database)/documents/connectorKeys/$(keyHash)) &&
+          get(/databases/$(database)/documents/connectorKeys/$(keyHash)).data.revoked == false;
+        allow list: if false;
+        allow create: if isValidKeyHash(keyHash) &&
+          snapshotId == 'latest' &&
+          isValidConnectorSnapshot(incoming(), keyHash) &&
+          incoming().updatedAt == request.time &&
+          hasActiveConnectorKey(keyHash, incoming().ownerUid);
+        allow update: if isValidKeyHash(keyHash) &&
+          snapshotId == 'latest' &&
+          isValidConnectorSnapshot(incoming(), keyHash) &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().keyHash == existing().keyHash &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'totalTracked', 'openedEmails', 'totalViews', 'totalClicks', 'recentEmails', 'updatedAt'
+          ]) &&
+          hasActiveConnectorKey(keyHash, existing().ownerUid);
+        allow delete: if false;
+      }
+    }
+  }
+}

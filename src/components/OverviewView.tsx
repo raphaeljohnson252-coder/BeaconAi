@@ -7,9 +7,10 @@ interface OverviewViewProps {
   data: DashboardPayload;
   onNavigate: (tab: 'overview' | 'emails' | 'create' | 'muse' | 'links') => void;
   onSelectEmail: (emailId: string) => void;
+  onExportCsv: () => void;
 }
 
-export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewProps) {
+export function OverviewView({ data, onNavigate, onSelectEmail, onExportCsv }: OverviewViewProps) {
   const { metrics, dailySeries, recentActivity } = data;
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
@@ -341,13 +342,14 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
                 <span>Generate single or batch tracking pixels</span>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
-              <a
-                href="/api/export.csv"
-                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-md transition-colors"
+              <button
+                type="button"
+                onClick={onExportCsv}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-md transition-colors cursor-pointer"
               >
                 <span>Export tracking ledger to CSV (Streak / Sheets)</span>
                 <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />
-              </a>
+              </button>
             </div>
           </div>
         </section>
