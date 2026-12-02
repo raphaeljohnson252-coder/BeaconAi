@@ -21,6 +21,16 @@ export interface ClickEvent {
   ipHash: string;
 }
 
+export interface EmailReply {
+  id: string;
+  threadId: string;
+  fromEmail: string;
+  fromName: string;
+  subject: string;
+  snippet: string;
+  timestamp: string;
+}
+
 export interface TrackedLink {
   id: string;
   token: string;
@@ -42,6 +52,7 @@ export interface TrackedEmail {
   createdAt: string;
   opens: OpenEvent[];
   links: TrackedLink[];
+  replies?: EmailReply[];
 }
 
 export interface TrackedEmailComputed extends TrackedEmail {
@@ -52,9 +63,12 @@ export interface TrackedEmailComputed extends TrackedEmail {
   uniqueViewerCount: number;
   proxyOpenCount: number;
   totalClickCount: number;
+  replies: EmailReply[];
+  replyCount: number;
+  lastRepliedAt: string | null;
   firstOpenedAt: string | null;
   lastOpenedAt: string | null;
-  status: 'clicked' | 'opened' | 'unopened';
+  status: 'replied' | 'clicked' | 'opened' | 'unopened';
   computedLinks: Array<
     TrackedLink & {
       trackedUrl: string;
@@ -66,7 +80,7 @@ export interface TrackedEmailComputed extends TrackedEmail {
 
 export interface ActivityItem {
   id: string;
-  type: 'open' | 'click';
+  type: 'open' | 'click' | 'reply';
   emailId: string;
   recipient: string;
   subject: string;
@@ -78,6 +92,8 @@ export interface ActivityItem {
   isTest?: boolean;
   linkLabel?: string;
   destinationUrl?: string;
+  replySnippet?: string;
+  replyFrom?: string;
 }
 
 export interface DailySeriesPoint {
@@ -97,6 +113,8 @@ export interface DashboardMetrics {
   clickedEmails: number;
   totalClicks: number;
   clickRate: number;
+  repliedEmails: number;
+  replyRate: number;
 }
 
 export interface AppConfig {

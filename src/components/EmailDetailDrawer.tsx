@@ -1,10 +1,25 @@
-import { useState } from 'react';
-import { Check, Copy, Eye, MousePointerClick, Trash2, X, Zap } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import {
+  Check,
+  Copy,
+  CornerUpLeft,
+  Eye,
+  Mail,
+  MousePointerClick,
+  ShieldCheck,
+  Trash2,
+  X,
+  Zap,
+} from 'lucide-react';
 import type { TrackedEmailComputed } from '../types';
+import type { PixelFreeThreadMessage } from '../lib/gmailReplies';
 import { copyToClipboard, formatExactTimestamp, formatSourceLabel } from '../lib/format';
 
 interface EmailDetailDrawerProps {
   email: TrackedEmailComputed | null;
+  gmailConnected: boolean;
+  onConnectGmail: () => Promise<void>;
+  onLoadThread: (recipient: string, subject: string) => Promise<PixelFreeThreadMessage[]>;
   onClose: () => void;
   onTestOpen: (token: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
@@ -13,6 +28,9 @@ interface EmailDetailDrawerProps {
 
 export function EmailDetailDrawer({
   email,
+  gmailConnected,
+  onConnectGmail,
+  onLoadThread,
   onClose,
   onTestOpen,
   onDelete,
@@ -23,6 +41,16 @@ export function EmailDetailDrawer({
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [dismissingEventId, setDismissingEventId] = useState<string | null>(null);
+
+  const [threadMessages, setThreadMessages] = useState<PixelFreeThreadMessage[] | null>(null);
+  const [loadingThread, setLoadingThread] = useState(false);
+  const [threadError, setThreadError] = useState<string | null>(null);
+
+  useEffect(() => {
+    setThreadMessages(null);
+    setThreadError(null);
+    setConfirmDelete(false);
+  }, [email?.id]);
 
   if (!email) return null;
 
@@ -65,6 +93,20 @@ export function EmailDetailDrawer({
     }
   }
 
+  async function handleFetchPixelFreeThread() {
+    if (!email) return;
+    setLoadingThread(true);
+    setThreadError(null);
+    try {
+      const msgs = await onLoadThread(email.recipient, email.subject);
+      setThreadMessages(msgs);
+    } catch (err) {
+      setThreadError(err instanceof Error ? err.message : 'Unable to load Gmail thread.');
+    } finally {
+      setLoadingThread(false);
+    }
+  }
+
   const timeline = [
     ...email.opens.map((o) => ({
       id: o.id,
@@ -76,6 +118,7 @@ export function EmailDetailDrawer({
       isSelfPreview: o.isSelfPreview,
       isTest: o.isTest,
       label: '',
+      snippet: '',
     })),
     ...email.computedLinks.flatMap((l) =>
       l.clicks.map((c) => ({
@@ -88,8 +131,21 @@ export function EmailDetailDrawer({
         isSelfPreview: false,
         isTest: false,
         label: l.label || l.destinationUrl,
+        snippet: '',
       }))
     ),
+    ...email.replies.map((r) => ({
+      id: `reply_${r.id}`,
+      kind: 'reply' as const,
+      timestamp: r.timestamp,
+      client: r.fromName || r.fromEmail,
+      device: 'Unknown' as const,
+      isProxy: false,
+      isSelfPreview: false,
+      isTest: false,
+      label: r.fromName || r.fromEmail,
+      snippet: r.snippet,
+    })),
   ].sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
   return (
@@ -128,23 +184,29 @@ export function EmailDetailDrawer({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
-            <div className="p-3.5">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total views</p>
+          <div className="grid grid-cols-4 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
+            <div className="p-3">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Views</p>
               <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                 {email.validOpenCount}
               </p>
             </div>
-            <div className="p-3.5">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Unique viewers</p>
+            <div className="p-3">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Unique</p>
               <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                 {email.uniqueViewerCount}
               </p>
             </div>
-            <div className="p-3.5">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Link clicks</p>
+            <div className="p-3">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Clicks</p>
               <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                 {email.totalClickCount}
+              </p>
+            </div>
+            <div className="p-3">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Replies</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-violet-700 dark:text-violet-400">
+                {email.replyCount}
               </p>
             </div>
           </div>
@@ -175,6 +237,106 @@ export function EmailDetailDrawer({
               <Zap className="w-3.5 h-3.5" />
               {testing ? 'Firing...' : 'Test Pixel Open'}
             </button>
+          </div>
+
+          {/* Replies & Safe Pixel-Free Gmail Conversation Reader */}
+          <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-md p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">
+                  Replies &amp; pixel-free message preview
+                </p>
+              </div>
+              {gmailConnected ? (
+                <button
+                  type="button"
+                  disabled={loadingThread}
+                  onClick={() => void handleFetchPixelFreeThread()}
+                  className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                >
+                  {loadingThread
+                    ? 'Loading...'
+                    : threadMessages
+                      ? 'Refresh thread'
+                      : 'Read thread safely'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void onConnectGmail()}
+                  className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 whitespace-nowrap cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  Connect Gmail
+                </button>
+              )}
+            </div>
+
+            {threadError && (
+              <p className="text-xs text-red-700 dark:text-red-400">{threadError}</p>
+            )}
+
+            {threadMessages ? (
+              threadMessages.length === 0 ? (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  No matching Gmail conversation found yet for {email.recipient}.
+                </p>
+              ) : (
+                <div className="space-y-2.5 max-h-64 overflow-y-auto pr-1">
+                  {threadMessages.map((msg) => (
+                    <div
+                      key={msg.id}
+                      className={`p-3 rounded-md border text-xs ${
+                        msg.isFromMe
+                          ? 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800'
+                          : 'bg-violet-50/60 dark:bg-violet-950/30 border-violet-200 dark:border-violet-800/60'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="font-semibold text-slate-900 dark:text-slate-100 truncate">
+                          {msg.isFromMe ? 'You (Sent)' : msg.fromName}
+                        </span>
+                        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                          {formatExactTimestamp(msg.timestamp)}
+                        </span>
+                      </div>
+                      <p className="text-slate-700 dark:text-slate-300 whitespace-pre-wrap break-words leading-relaxed">
+                        {msg.bodyText.slice(0, 800)}
+                        {msg.bodyText.length > 800 ? '…' : ''}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              )
+            ) : email.replies.length > 0 ? (
+              <div className="space-y-2">
+                {email.replies.map((reply) => (
+                  <div
+                    key={reply.id}
+                    className="p-3 bg-white dark:bg-slate-900 border border-violet-200 dark:border-violet-800/60 rounded-md text-xs"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-violet-800 dark:text-violet-300 truncate">
+                        {reply.fromName}
+                      </span>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {formatExactTimestamp(reply.timestamp)}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-slate-700 dark:text-slate-300 leading-relaxed">
+                      {reply.snippet || '(Reply received)'}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            ) : (
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {gmailConnected
+                  ? 'No reply from this recipient yet. Click "Read thread safely" to check your sent email here without firing your tracking pixel.'
+                  : 'Connect Gmail to automatically detect recipient replies and safely read your sent emails here without triggering views.'}
+              </p>
+            )}
           </div>
 
           <div className="space-y-1.5">
@@ -238,7 +400,7 @@ export function EmailDetailDrawer({
             </p>
             {timeline.length === 0 ? (
               <p className="text-xs text-slate-500 dark:text-slate-400 py-4 border border-slate-200 dark:border-slate-800 rounded-md text-center">
-                No opens or clicks recorded yet. Use &ldquo;Test Pixel Open&rdquo; above to verify live tracking.
+                No opens, clicks, or replies recorded yet.
               </p>
             ) : (
               <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
@@ -246,19 +408,34 @@ export function EmailDetailDrawer({
                   <li key={ev.id} className="p-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs">
-                        {ev.kind === 'click' ? (
+                        {ev.kind === 'reply' ? (
+                          <CornerUpLeft className="w-3.5 h-3.5 text-violet-700 dark:text-violet-400 shrink-0" />
+                        ) : ev.kind === 'click' ? (
                           <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
                         ) : (
                           <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
                         )}
                         <span className="font-medium text-slate-900 dark:text-slate-100">
-                          {ev.kind === 'click' ? `Clicked: ${ev.label}` : 'Opened email'}
+                          {ev.kind === 'reply'
+                            ? `Replied by ${ev.label}`
+                            : ev.kind === 'click'
+                              ? `Clicked: ${ev.label}`
+                              : 'Opened email'}
                         </span>
                       </div>
+                      {ev.kind === 'reply' && ev.snippet && (
+                        <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                          “{ev.snippet}”
+                        </p>
+                      )}
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>{ev.client}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{ev.device}</span>
+                        <span>{ev.kind === 'reply' ? 'Gmail Reply' : ev.client}</span>
+                        {ev.kind !== 'reply' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{ev.device}</span>
+                          </>
+                        )}
                         {ev.isProxy && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -283,7 +460,7 @@ export function EmailDetailDrawer({
                       <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                         {formatExactTimestamp(ev.timestamp)}
                       </span>
-                      {!ev.isSelfPreview && (
+                      {ev.kind !== 'reply' && !ev.isSelfPreview && (
                         <button
                           type="button"
                           disabled={dismissingEventId === ev.id}
@@ -321,7 +498,7 @@ export function EmailDetailDrawer({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="px-2 py-1 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                className="px-2.5 py-1 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 Cancel
               </button>

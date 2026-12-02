@@ -1,16 +1,42 @@
 import { useState } from 'react';
-import { ArrowRight, ExternalLink, MousePointerClick, Eye, Plus, Plug } from 'lucide-react';
+import {
+  ArrowRight,
+  CornerUpLeft,
+  ExternalLink,
+  Eye,
+  Mail,
+  MousePointerClick,
+  Plug,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+} from 'lucide-react';
 import type { DashboardPayload } from '../types';
 import { formatRelativeTime } from '../lib/format';
 
 interface OverviewViewProps {
   data: DashboardPayload;
+  gmailConnected: boolean;
+  syncingReplies: boolean;
+  onConnectGmail: () => Promise<void>;
+  onSyncReplies: () => Promise<void>;
+  onOpenSelfViewBlocker: () => void;
   onNavigate: (tab: 'overview' | 'emails' | 'create' | 'muse' | 'links') => void;
   onSelectEmail: (emailId: string) => void;
   onExportCsv: () => void;
 }
 
-export function OverviewView({ data, onNavigate, onSelectEmail, onExportCsv }: OverviewViewProps) {
+export function OverviewView({
+  data,
+  gmailConnected,
+  syncingReplies,
+  onConnectGmail,
+  onSyncReplies,
+  onOpenSelfViewBlocker,
+  onNavigate,
+  onSelectEmail,
+  onExportCsv,
+}: OverviewViewProps) {
   const { metrics, dailySeries, recentActivity } = data;
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
 
@@ -49,22 +75,48 @@ export function OverviewView({ data, onNavigate, onSelectEmail, onExportCsv }: O
                 {metrics.openRate.toFixed(1)}% rate
               </span>
             </div>
-            <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <div
-                className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-300"
-                style={{ width: `${Math.min(100, metrics.openRate)}%` }}
-              />
-            </div>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              {metrics.totalViews} total views
+            </p>
           </div>
 
           <div className="p-5 lg:p-6">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total pixel views</p>
-            <p className="mt-2.5 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              {metrics.totalViews}
-            </p>
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              {metrics.proxyViews} via image proxy
-            </p>
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Replies received</p>
+              {gmailConnected ? (
+                <button
+                  type="button"
+                  disabled={syncingReplies}
+                  onClick={() => void onSyncReplies()}
+                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 disabled:opacity-50 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingReplies ? 'animate-spin' : ''}`} />
+                  {syncingReplies ? 'Checking' : 'Check'}
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => void onConnectGmail()}
+                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
+                >
+                  Connect Gmail
+                </button>
+              )}
+            </div>
+            <div className="mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                {metrics.repliedEmails}
+              </p>
+              <span className="text-xs font-medium text-violet-700 dark:text-violet-400 font-mono tabular-nums">
+                {metrics.replyRate.toFixed(1)}% reply rate
+              </span>
+            </div>
+            <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-violet-600 dark:bg-violet-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, metrics.replyRate)}%` }}
+              />
+            </div>
           </div>
 
           <div className="p-5 lg:p-6">
@@ -255,33 +307,46 @@ export function OverviewView({ data, onNavigate, onSelectEmail, onExportCsv }: O
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-sm">
-                        {item.type === 'click' ? (
+                        {item.type === 'reply' ? (
+                          <CornerUpLeft className="w-4 h-4 text-violet-700 dark:text-violet-400 shrink-0" />
+                        ) : item.type === 'click' ? (
                           <MousePointerClick className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
                         ) : (
                           <Eye className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                         )}
                         <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {item.recipient}
+                          {item.type === 'reply' ? item.replyFrom || item.recipient : item.recipient}
                         </span>
                         <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
                         <span
                           className={
-                            item.type === 'click'
-                              ? 'text-blue-700 dark:text-blue-400 font-medium'
-                              : 'text-emerald-700 dark:text-emerald-400 font-medium'
+                            item.type === 'reply'
+                              ? 'text-violet-700 dark:text-violet-400 font-medium'
+                              : item.type === 'click'
+                                ? 'text-blue-700 dark:text-blue-400 font-medium'
+                                : 'text-emerald-700 dark:text-emerald-400 font-medium'
                           }
                         >
-                          {item.type === 'click' ? 'Clicked link' : 'Opened email'}
+                          {item.type === 'reply'
+                            ? 'Replied to email'
+                            : item.type === 'click'
+                              ? 'Clicked link'
+                              : 'Opened email'}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
-                        {item.subject}
-                        {item.linkLabel ? ` — ${item.linkLabel}` : ''}
+                        {item.type === 'reply' && item.replySnippet
+                          ? `“${item.replySnippet}”`
+                          : `${item.subject}${item.linkLabel ? ` — ${item.linkLabel}` : ''}`}
                       </p>
                       <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
                         <span>{item.client}</span>
-                        <span aria-hidden="true">·</span>
-                        <span>{item.device}</span>
+                        {item.type !== 'reply' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span>{item.device}</span>
+                          </>
+                        )}
                         {item.isProxy && (
                           <>
                             <span aria-hidden="true">·</span>
@@ -334,6 +399,30 @@ export function OverviewView({ data, onNavigate, onSelectEmail, onExportCsv }: O
           <div className="p-6 space-y-3">
             <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Quick actions</h3>
             <div className="space-y-2">
+              {!gmailConnected && (
+                <button
+                  type="button"
+                  onClick={() => void onConnectGmail()}
+                  className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-blue-700 dark:text-blue-400 bg-blue-50/70 dark:bg-blue-500/10 hover:bg-blue-50 dark:hover:bg-blue-500/15 border border-blue-200 dark:border-blue-800/70 rounded-md transition-colors cursor-pointer"
+                >
+                  <span className="inline-flex items-center gap-2 font-medium">
+                    <Mail className="w-4 h-4 shrink-0" />
+                    Connect Gmail to track client replies
+                  </span>
+                  <ArrowRight className="w-4 h-4 shrink-0" />
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={onOpenSelfViewBlocker}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-md transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                  Install permanent Gmail Self-View Blocker
+                </span>
+                <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
+              </button>
               <button
                 type="button"
                 onClick={() => onNavigate('create')}

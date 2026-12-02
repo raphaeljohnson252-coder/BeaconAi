@@ -1,7 +1,6 @@
 import { useState } from 'react';
-import { signInWithPopup } from 'firebase/auth';
 import { Moon, Sun } from 'lucide-react';
-import { auth, googleProvider } from '../firebase';
+import { signInWithGoogleAndGmail } from '../firebase';
 import { BrandLogo } from './BrandLogo';
 
 interface SignInScreenProps {
@@ -17,7 +16,7 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
     setSigningIn(true);
     setError(null);
     try {
-      await signInWithPopup(auth, googleProvider);
+      await signInWithGoogleAndGmail();
     } catch (err) {
       const code = (err as { code?: string })?.code || '';
       if (code === 'auth/unauthorized-domain') {
@@ -52,10 +51,10 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
         <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
           <div className="lg:col-span-7 space-y-5">
             <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-              Private email view &amp; click tracking for your Muse AI workflow
+              Private email view, click &amp; reply tracking for your Muse AI workflow
             </h1>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-              Every team member gets an isolated tracking dashboard, personal Muse AI API keys, and real-time open notifications saved permanently to the cloud.
+              Every team member gets an isolated tracking dashboard, personal Muse AI API keys, live open and reply notifications, and a permanent self-view blocker.
             </p>
             <div className="pt-2 grid grid-cols-1 sm:grid-cols-3 gap-5 border-t border-slate-200 dark:border-slate-800">
               <div>
@@ -65,15 +64,15 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">Muse AI connector</p>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Live reply detection</p>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Plug your personal API key straight into Muse AI custom connectors.
+                  Automatically alerts you when a client replies to any tracked email in Gmail.
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">Instant view chimes</p>
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Self-view blocker</p>
                 <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Live Firestore sync alerts you the moment an email is opened.
+                  Block your own Sent opens so only genuine recipient views count.
                 </p>
               </div>
             </div>
@@ -83,7 +82,7 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
             <div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Sign in to your workspace</h2>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Use your Google account to create or access your private BeaconMail dashboard.
+                Sign in with Google to access your private BeaconMail dashboard and live Gmail reply tracking.
               </p>
             </div>
 
@@ -100,15 +99,27 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
               type="button"
               disabled={signingIn}
               onClick={handleGoogleSignIn}
-              className="w-full inline-flex items-center justify-center gap-2.5 px-4 py-2.5 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+              className="w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 disabled:opacity-50 rounded-md shadow-xs transition-colors whitespace-nowrap cursor-pointer"
             >
-              <svg width="16" height="16" viewBox="0 0 24 24" aria-hidden="true">
+              <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" className="shrink-0">
                 <path
-                  fill="currentColor"
-                  d="M21.35 11.1H12v2.92h5.35c-.23 1.48-1.7 4.35-5.35 4.35-3.22 0-5.85-2.67-5.85-5.97s2.63-5.97 5.85-5.97c1.84 0 3.07.78 3.77 1.45l2.57-2.48C16.7 3.87 14.56 3 12 3 7.03 3 3 7.03 3 12s4.03 9 9 9c5.2 0 8.65-3.65 8.65-8.8 0-.59-.07-1.05-.3-1.1z"
+                  fill="#EA4335"
+                  d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+                />
+                <path
+                  fill="#4285F4"
+                  d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+                />
+                <path
+                  fill="#FBBC05"
+                  d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+                />
+                <path
+                  fill="#34A853"
+                  d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
                 />
               </svg>
-              {signingIn ? 'Signing in...' : 'Continue with Google'}
+              {signingIn ? 'Signing in...' : 'Sign in with Google'}
             </button>
 
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">

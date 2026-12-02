@@ -12,7 +12,7 @@ interface TrackedEmailsViewProps {
   onExportCsv: () => void;
 }
 
-type StatusFilter = 'all' | 'opened' | 'clicked' | 'unopened';
+type StatusFilter = 'all' | 'replied' | 'opened' | 'clicked' | 'unopened';
 
 export function TrackedEmailsView({
   emails,
@@ -31,13 +31,24 @@ export function TrackedEmailsView({
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return emails.filter((email) => {
-      if (statusFilter === 'opened' && email.validOpenCount === 0 && email.totalClickCount === 0) {
+      if (statusFilter === 'replied' && email.replyCount === 0) {
+        return false;
+      }
+      if (
+        statusFilter === 'opened' &&
+        email.validOpenCount === 0 &&
+        email.totalClickCount === 0 &&
+        email.replyCount === 0
+      ) {
         return false;
       }
       if (statusFilter === 'clicked' && email.totalClickCount === 0) {
         return false;
       }
-      if (statusFilter === 'unopened' && (email.validOpenCount > 0 || email.totalClickCount > 0)) {
+      if (
+        statusFilter === 'unopened' &&
+        (email.validOpenCount > 0 || email.totalClickCount > 0 || email.replyCount > 0)
+      ) {
         return false;
       }
       if (campaignFilter !== 'all' && email.campaign !== campaignFilter) {
@@ -97,6 +108,7 @@ export function TrackedEmailsView({
             {(
               [
                 { id: 'all', label: 'All' },
+                { id: 'replied', label: 'Replied' },
                 { id: 'opened', label: 'Opened' },
                 { id: 'clicked', label: 'Clicked' },
                 { id: 'unopened', label: 'Unopened' },
@@ -220,7 +232,11 @@ export function TrackedEmailsView({
                     </td>
 
                     <td className="py-3 px-4 whitespace-nowrap">
-                      {email.status === 'clicked' ? (
+                      {email.status === 'replied' ? (
+                        <span className="text-xs font-medium text-violet-700 dark:text-violet-400">
+                          Replied ({email.replyCount})
+                        </span>
+                      ) : email.status === 'clicked' ? (
                         <span className="text-xs font-medium text-blue-700 dark:text-blue-400">Clicked</span>
                       ) : email.status === 'opened' ? (
                         <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400">Opened</span>

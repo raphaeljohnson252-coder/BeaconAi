@@ -4,6 +4,7 @@ import type { User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
   BarChart3,
+  CornerUpLeft,
   Eye,
   Link2,
   LogOut,
@@ -13,15 +14,31 @@ import {
   MousePointerClick,
   Plug,
   Plus,
+  RefreshCw,
   ShieldCheck,
   Sun,
   Volume2,
   VolumeX,
   X,
 } from 'lucide-react';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
-import type { ActivityItem, ApiKeySummary, AppConfig } from './types';
+import {
+  auth,
+  clearGmailAccessToken,
+  db,
+  getGmailAccessToken,
+  handleFirestoreError,
+  OperationType,
+  signInWithGoogleAndGmail,
+  subscribeGmailAccessToken,
+} from './firebase';
+import type { ActivityItem, ApiKeySummary, AppConfig, EmailReply } from './types';
 import { fetchServerInfo, registerSenderShield, triggerTestOpen } from './lib/api';
+import {
+  clearGmailMessageCache,
+  fetchPixelFreeThreadMessages,
+  GmailTokenExpiredError,
+  syncRepliesForTrackedEmails,
+} from './lib/gmailReplies';
 import {
   assembleDashboardPayload,
   createBatchUserTrackers,
@@ -41,6 +58,7 @@ import { playNotificationChime } from './lib/sound';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { SignInScreen } from './components/SignInScreen';
 import { BrandLogo } from './components/BrandLogo';
+import { SelfViewBlockerModal } from './components/SelfViewBlockerModal';
 import { OverviewView } from './components/OverviewView';
 import { TrackedEmailsView } from './components/TrackedEmailsView';
 import { CreateTrackerView } from './components/CreateTrackerView';
@@ -98,6 +116,12 @@ function WorkspaceApp() {
   const [senderIpHashes, setSenderIpHashes] = useState<Set<string>>(() => new Set());
   const [muteUntil, setMuteUntil] = useState<number>(0);
   const [muteRemainingSec, setMuteRemainingSec] = useState<number>(0);
+  const [blockerModalOpen, setBlockerModalOpen] = useState(false);
+
+  const [gmailToken, setGmailToken] = useState<string | null>(() => getGmailAccessToken());
+  const [repliesByEmailId, setRepliesByEmailId] = useState<Record<string, EmailReply[]>>({});
+  const [syncingReplies, setSyncingReplies] = useState(false);
+  const [connectingGmail, setConnectingGmail] = useState(false);
 
   const seenEventIdsRef = useRef<Set<string> | null>(null);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
@@ -185,6 +209,10 @@ function WorkspaceApp() {
   }, [user]);
 
   useEffect(() => {
+    return subscribeGmailAccessToken((tok) => setGmailToken(tok));
+  }, []);
+
+  useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -194,8 +222,11 @@ function WorkspaceApp() {
         setMuseEmails([]);
         setEvents([]);
         setApiKeys([]);
+        setRepliesByEmailId({});
         setSelectedEmailId(null);
         setMuteUntil(0);
+        clearGmailAccessToken();
+        clearGmailMessageCache();
         seenEventIdsRef.current = null;
         setLoadingData(false);
       }
@@ -365,6 +396,73 @@ function WorkspaceApp() {
   }, [authReady, user]);
 
   const allEmailDocs = useMemo(() => [...userEmails, ...museEmails], [userEmails, museEmails]);
+  const allEmailDocsRef = useRef<StoredEmailDoc[]>(allEmailDocs);
+  allEmailDocsRef.current = allEmailDocs;
+
+  const syncRepliesNow = useCallback(async () => {
+    if (!gmailToken || !user?.email) return;
+    if (allEmailDocsRef.current.length === 0) return;
+    setSyncingReplies(true);
+    try {
+      const matched = await syncRepliesForTrackedEmails(
+        gmailToken,
+        user.email,
+        allEmailDocsRef.current
+      );
+      setRepliesByEmailId(matched);
+    } catch (err) {
+      if (err instanceof GmailTokenExpiredError) {
+        clearGmailAccessToken();
+      }
+    } finally {
+      setSyncingReplies(false);
+    }
+  }, [gmailToken, user?.email]);
+
+  // Poll Gmail for replies automatically every 30s whenever Gmail is connected in-session
+  useEffect(() => {
+    if (!gmailToken || !user?.email || loadingData) return;
+    void syncRepliesNow();
+    const timer = window.setInterval(() => {
+      void syncRepliesNow();
+    }, 30000);
+    return () => window.clearInterval(timer);
+  }, [gmailToken, user?.email, loadingData, allEmailDocs.length, syncRepliesNow]);
+
+  const handleConnectGmail = useCallback(async () => {
+    setConnectingGmail(true);
+    setRuntimeError(null);
+    try {
+      const { accessToken } = await signInWithGoogleAndGmail(true);
+      if (!accessToken) {
+        setRuntimeError('Gmail permission was not granted. Please allow Gmail read access to track replies.');
+      }
+    } catch (err) {
+      const code = (err as { code?: string })?.code || '';
+      if (code !== 'auth/popup-closed-by-user') {
+        setRuntimeError(err instanceof Error ? err.message : 'Unable to connect Gmail.');
+      }
+    } finally {
+      setConnectingGmail(false);
+    }
+  }, []);
+
+  const handleLoadThread = useCallback(
+    async (recipient: string, subject: string) => {
+      if (!gmailToken || !user?.email) {
+        throw new Error('Connect Gmail first to view this conversation.');
+      }
+      try {
+        return await fetchPixelFreeThreadMessages(gmailToken, user.email, recipient, subject);
+      } catch (err) {
+        if (err instanceof GmailTokenExpiredError) {
+          clearGmailAccessToken();
+        }
+        throw err;
+      }
+    },
+    [gmailToken, user?.email]
+  );
 
   const appConfig: AppConfig = useMemo(() => {
     const customBaseUrl = profile?.customBaseUrl || '';
@@ -372,16 +470,16 @@ function WorkspaceApp() {
       detectedBaseUrl,
       customBaseUrl,
       effectiveBaseUrl: customBaseUrl || detectedBaseUrl,
-      ignoreInitialSeconds: profile?.ignoreInitialSeconds ?? 5,
+      ignoreInitialSeconds: profile?.ignoreInitialSeconds ?? 30,
     };
   }, [detectedBaseUrl, profile]);
 
   const dashboardData = useMemo(
-    () => assembleDashboardPayload(allEmailDocs, events, appConfig, senderIpHashes),
-    [allEmailDocs, events, appConfig, senderIpHashes]
+    () => assembleDashboardPayload(allEmailDocs, events, appConfig, senderIpHashes, repliesByEmailId),
+    [allEmailDocs, events, appConfig, senderIpHashes, repliesByEmailId]
   );
 
-  // Trigger real-time chime + live toast when a brand-new open/click arrives (or auto-discard during Sent-folder mute)
+  // Trigger real-time chime + live toast when a brand-new open, click, or reply arrives
   useEffect(() => {
     if (!user || loadingData) return;
     const incomingIds = new Set(dashboardData.recentActivity.map((a) => a.id));
@@ -397,16 +495,23 @@ function WorkspaceApp() {
     }
     if (unseenItems.length === 0) return;
 
+    // Never auto-discard real client replies during Sent-folder mute; only discard pixel opens
     if (muteUntilRef.current > Date.now()) {
+      const repliesOnly = unseenItems.filter((item) => item.type === 'reply');
       for (const item of unseenItems) {
-        if (!item.isTest) {
+        if (item.type !== 'reply' && !item.isTest) {
           void deleteTrackingEvent(item.id).catch(() => {});
         }
+      }
+      if (repliesOnly.length > 0) {
+        showLiveAlert(repliesOnly[0]);
       }
       return;
     }
 
-    showLiveAlert(unseenItems[0]);
+    // Prioritize reply notification if multiple arrived simultaneously
+    const priority = unseenItems.find((i) => i.type === 'reply') || unseenItems[0];
+    showLiveAlert(priority);
   }, [dashboardData.recentActivity, loadingData, showLiveAlert, user]);
 
   // Keep active Muse AI connector stats snapshots synced with dashboard metrics
@@ -516,18 +621,14 @@ function WorkspaceApp() {
         </button>
       </div>
 
-      {/* Sent-folder Self-View Mute Toggle */}
+      {/* Permanent Self-View Blocker Setup Button */}
       <button
         type="button"
         onClick={() => {
-          if (muteRemainingSec > 0) {
-            setMuteUntil(0);
-          } else {
-            setMuteUntil(Date.now() + 2 * 60 * 1000);
-          }
+          setBlockerModalOpen(true);
+          setMobileMenuOpen(false);
         }}
-        title="Turn on before opening your Gmail Sent folder so your own views are ignored for 2 minutes"
-        aria-pressed={muteRemainingSec > 0}
+        title="Install permanent Gmail Self-View Blocker or mute self-views"
         className={`w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer ${
           muteRemainingSec > 0
             ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700/70'
@@ -540,12 +641,12 @@ function WorkspaceApp() {
               muteRemainingSec > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-blue-700 dark:text-blue-400'
             }`}
           />
-          {muteRemainingSec > 0 ? 'Ignoring my views' : 'Checking Sent?'}
+          Self-View Blocker
         </span>
         <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
           {muteRemainingSec > 0
             ? `${Math.floor(muteRemainingSec / 60)}:${String(muteRemainingSec % 60).padStart(2, '0')}`
-            : 'Mute 2m'}
+            : 'Setup'}
         </span>
       </button>
 
@@ -687,7 +788,28 @@ function WorkspaceApp() {
             </nav>
           </div>
 
-          <div className="flex items-center gap-3 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {gmailToken ? (
+              <button
+                type="button"
+                disabled={syncingReplies}
+                onClick={() => void syncRepliesNow()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin' : ''}`} />
+                <span className="hidden sm:inline">{syncingReplies ? 'Checking replies...' : 'Check Replies'}</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                disabled={connectingGmail}
+                onClick={() => void handleConnectGmail()}
+                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-700/70 hover:bg-violet-100 dark:hover:bg-violet-500/25 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Mail className="w-3.5 h-3.5" />
+                {connectingGmail ? 'Connecting...' : 'Connect Gmail Replies'}
+              </button>
+            )}
             <button
               type="button"
               onClick={() => handleNavigate('create')}
@@ -719,6 +841,11 @@ function WorkspaceApp() {
               {activeTab === 'overview' && (
                 <OverviewView
                   data={dashboardData}
+                  gmailConnected={Boolean(gmailToken)}
+                  syncingReplies={syncingReplies}
+                  onConnectGmail={handleConnectGmail}
+                  onSyncReplies={syncRepliesNow}
+                  onOpenSelfViewBlocker={() => setBlockerModalOpen(true)}
                   onNavigate={handleNavigate}
                   onSelectEmail={(id) => setSelectedEmailId(id)}
                   onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
@@ -767,7 +894,7 @@ function WorkspaceApp() {
         </main>
       </div>
 
-      {/* Live New View / Click Toast */}
+      {/* Live New View / Click / Reply Toast */}
       {liveToast && (
         <div
           role="status"
@@ -775,7 +902,9 @@ function WorkspaceApp() {
           className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-4 flex items-start gap-3"
         >
           <div className="mt-0.5 shrink-0">
-            {liveToast.type === 'click' ? (
+            {liveToast.type === 'reply' ? (
+              <CornerUpLeft className="w-4 h-4 text-violet-700 dark:text-violet-400" />
+            ) : liveToast.type === 'click' ? (
               <MousePointerClick className="w-4 h-4 text-blue-700 dark:text-blue-400" />
             ) : (
               <Eye className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
@@ -791,28 +920,38 @@ function WorkspaceApp() {
               className="w-full text-left cursor-pointer"
             >
               <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                {liveToast.type === 'click' ? 'New link click' : 'New email view'}
+                {liveToast.type === 'reply'
+                  ? 'New email reply'
+                  : liveToast.type === 'click'
+                    ? 'New link click'
+                    : 'New email view'}
               </p>
               <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300 truncate">
-                {liveToast.recipient} · {liveToast.subject}
+                {liveToast.type === 'reply'
+                  ? `${liveToast.replyFrom || liveToast.recipient} · ${liveToast.subject}`
+                  : `${liveToast.recipient} · ${liveToast.subject}`}
               </p>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-                {liveToast.client} · Click to inspect
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                {liveToast.type === 'reply' && liveToast.replySnippet
+                  ? `“${liveToast.replySnippet}”`
+                  : `${liveToast.client} · Click to inspect`}
               </p>
             </button>
-            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => {
-                  const evId = liveToast.id;
-                  setLiveToast(null);
-                  void deleteTrackingEvent(evId).catch(() => {});
-                }}
-                className="text-[11px] font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
-              >
-                That was me (ignore view)
-              </button>
-            </div>
+            {liveToast.type !== 'reply' && (
+              <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const evId = liveToast.id;
+                    setLiveToast(null);
+                    void deleteTrackingEvent(evId).catch(() => {});
+                  }}
+                  className="text-[11px] font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
+                >
+                  That was me (ignore view)
+                </button>
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -825,9 +964,27 @@ function WorkspaceApp() {
         </div>
       )}
 
+      {/* Permanent Self-View Blocker Modal */}
+      <SelfViewBlockerModal
+        open={blockerModalOpen}
+        onClose={() => setBlockerModalOpen(false)}
+        effectiveBaseUrl={appConfig.effectiveBaseUrl}
+        muteRemainingSec={muteRemainingSec}
+        onToggleMute={() => {
+          if (muteRemainingSec > 0) {
+            setMuteUntil(0);
+          } else {
+            setMuteUntil(Date.now() + 2 * 60 * 1000);
+          }
+        }}
+      />
+
       {/* Email Inspection Drawer */}
       <EmailDetailDrawer
         email={selectedEmail}
+        gmailConnected={Boolean(gmailToken)}
+        onConnectGmail={handleConnectGmail}
+        onLoadThread={handleLoadThread}
         onClose={() => setSelectedEmailId(null)}
         onTestOpen={handleTestOpen}
         onDelete={handleDeleteEmail}

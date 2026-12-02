@@ -502,7 +502,23 @@ export function createTrackingApp(): Express {
           const senderCookie = parseCookieValue(req.headers.cookie, 'bm_sender');
           const matchesSenderCookie =
             senderCookie.length === 24 && senderCookie === computeSenderCookieValue(pixelDoc.ownerUid);
-          const isSelfPreview = !isTest && (withinGraceWindow || matchesSenderCookie);
+
+          // Never record views triggered by the sender's own signed-in browser
+          if (!isTest && matchesSenderCookie) {
+            res.status(200);
+            res.set({
+              'Content-Type': 'image/gif',
+              'Content-Length': String(TRANSPARENT_GIF.length),
+              'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+              Pragma: 'no-cache',
+              Expires: '0',
+              'Cross-Origin-Resource-Policy': 'cross-origin',
+            });
+            res.end(TRANSPARENT_GIF);
+            return;
+          }
+
+          const isSelfPreview = !isTest && withinGraceWindow;
 
           const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
           await fsCommit([

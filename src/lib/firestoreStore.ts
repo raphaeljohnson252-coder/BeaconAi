@@ -20,6 +20,7 @@ import type {
   DashboardMetrics,
   DashboardPayload,
   DeviceCategory,
+  EmailReply,
   OpenEvent,
   TrackedEmail,
   TrackedEmailComputed,
@@ -511,6 +512,7 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
   const validOpens = email.opens.filter((o) => !o.isSelfPreview);
   const proxyOpenCount = validOpens.filter((o) => o.isProxy).length;
   const uniqueViewerSet = new Set(validOpens.map((o) => `${o.ipHash}:${o.client}`));
+  const replies = email.replies || [];
 
   const computedLinks = email.links.map((link) => {
     const trackedUrl = `${baseUrl}/c/${link.token}`;
@@ -526,9 +528,16 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
   const totalClickCount = computedLinks.reduce((sum, l) => sum + l.clickCount, 0);
   const firstOpenedAt = validOpens.length > 0 ? validOpens[0].timestamp : null;
   const lastOpenedAt = validOpens.length > 0 ? validOpens[validOpens.length - 1].timestamp : null;
+  const lastRepliedAt = replies.length > 0 ? replies[replies.length - 1].timestamp : null;
 
-  const status: 'clicked' | 'opened' | 'unopened' =
-    totalClickCount > 0 ? 'clicked' : validOpens.length > 0 ? 'opened' : 'unopened';
+  const status: 'replied' | 'clicked' | 'opened' | 'unopened' =
+    replies.length > 0
+      ? 'replied'
+      : totalClickCount > 0
+        ? 'clicked'
+        : validOpens.length > 0
+          ? 'opened'
+          : 'unopened';
 
   const musePrompt = buildMusePrompt(
     email.recipient,
@@ -551,6 +560,9 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
     uniqueViewerCount: uniqueViewerSet.size,
     proxyOpenCount,
     totalClickCount,
+    replies,
+    replyCount: replies.length,
+    lastRepliedAt,
     firstOpenedAt,
     lastOpenedAt,
     status,
@@ -562,7 +574,8 @@ export function assembleDashboardPayload(
   emailDocs: StoredEmailDoc[],
   eventDocs: StoredEventDoc[],
   config: AppConfig,
-  senderIpHashes?: Set<string>
+  senderIpHashes?: Set<string>,
+  repliesByEmailId?: Record<string, EmailReply[]>
 ): DashboardPayload {
   const opensByEmail = new Map<string, OpenEvent[]>();
   const clicksByLink = new Map<string, ClickEvent[]>();
@@ -622,6 +635,7 @@ export function assembleDashboardPayload(
       createdAt: docItem.createdAt,
       opens: opensByEmail.get(docItem.id) || [],
       links,
+      replies: repliesByEmailId?.[docItem.id] || [],
     };
   });
 
@@ -630,8 +644,11 @@ export function assembleDashboardPayload(
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
   const totalTracked = computedEmails.length;
-  const openedEmails = computedEmails.filter((e) => e.validOpenCount > 0 || e.totalClickCount > 0).length;
+  const openedEmails = computedEmails.filter(
+    (e) => e.validOpenCount > 0 || e.totalClickCount > 0 || e.replyCount > 0
+  ).length;
   const clickedEmails = computedEmails.filter((e) => e.totalClickCount > 0).length;
+  const repliedEmails = computedEmails.filter((e) => e.replyCount > 0).length;
   const totalViews = computedEmails.reduce((sum, e) => sum + e.validOpenCount, 0);
   const proxyViews = computedEmails.reduce((sum, e) => sum + e.proxyOpenCount, 0);
   const totalClicks = computedEmails.reduce((sum, e) => sum + e.totalClickCount, 0);
@@ -645,6 +662,8 @@ export function assembleDashboardPayload(
     clickedEmails,
     totalClicks,
     clickRate: totalTracked > 0 ? Math.round((clickedEmails / totalTracked) * 1000) / 10 : 0,
+    repliedEmails,
+    replyRate: totalTracked > 0 ? Math.round((repliedEmails / totalTracked) * 1000) / 10 : 0,
   };
 
   // Build 14-day series
@@ -713,6 +732,21 @@ export function assembleDashboardPayload(
         });
       }
     }
+    for (const r of email.replies || []) {
+      recentActivity.push({
+        id: `reply_${r.id}`,
+        type: 'reply',
+        emailId: email.id,
+        recipient: email.recipient,
+        subject: r.subject || email.subject,
+        campaign: email.campaign,
+        timestamp: r.timestamp,
+        client: 'Gmail Reply',
+        device: 'Unknown',
+        replyFrom: r.fromName || r.fromEmail,
+        replySnippet: r.snippet,
+      });
+    }
   }
   recentActivity.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
@@ -748,8 +782,10 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
     'Unique Viewers',
     'Image Proxy Opens',
     'Link Clicks',
+    'Replies',
     'First Opened At',
     'Last Opened At',
+    'Last Replied At',
     'Created At',
     'Pixel URL',
   ];
@@ -766,8 +802,10 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
       e.uniqueViewerCount,
       e.proxyOpenCount,
       e.totalClickCount,
+      e.replyCount,
       e.firstOpenedAt || '',
       e.lastOpenedAt || '',
+      e.lastRepliedAt || '',
       e.createdAt,
       e.pixelUrl,
     ]
