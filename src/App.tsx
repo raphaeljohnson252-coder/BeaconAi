@@ -13,6 +13,7 @@ import {
   MousePointerClick,
   Plug,
   Plus,
+  ShieldCheck,
   Sun,
   Volume2,
   VolumeX,
@@ -20,11 +21,12 @@ import {
 } from 'lucide-react';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
 import type { ActivityItem, ApiKeySummary, AppConfig } from './types';
-import { fetchServerInfo, triggerTestOpen } from './lib/api';
+import { fetchServerInfo, registerSenderShield, triggerTestOpen } from './lib/api';
 import {
   assembleDashboardPayload,
   createBatchUserTrackers,
   createUserTracker,
+  deleteTrackingEvent,
   deleteUserTracker,
   downloadEmailsCsv,
   ensureUserProfile,
@@ -93,9 +95,13 @@ function WorkspaceApp() {
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(getInitialSoundEnabled);
   const [liveToast, setLiveToast] = useState<ActivityItem | null>(null);
+  const [senderIpHashes, setSenderIpHashes] = useState<Set<string>>(() => new Set());
+  const [muteUntil, setMuteUntil] = useState<number>(0);
+  const [muteRemainingSec, setMuteRemainingSec] = useState<number>(0);
 
   const seenEventIdsRef = useRef<Set<string> | null>(null);
   const soundEnabledRef = useRef<boolean>(soundEnabled);
+  const muteUntilRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
@@ -120,6 +126,64 @@ function WorkspaceApp() {
     void fetchServerInfo().then((info) => setDetectedBaseUrl(info.detectedBaseUrl));
   }, []);
 
+  // Live countdown ticker when 2-minute Sent-folder self-view mute is active
+  useEffect(() => {
+    muteUntilRef.current = muteUntil;
+    if (muteUntil <= Date.now()) {
+      setMuteRemainingSec(0);
+      return;
+    }
+    const updateTick = () => {
+      const diff = Math.max(0, Math.ceil((muteUntil - Date.now()) / 1000));
+      setMuteRemainingSec(diff);
+      if (diff <= 0) {
+        setMuteUntil(0);
+      }
+    };
+    updateTick();
+    const interval = window.setInterval(updateTick, 1000);
+    return () => window.clearInterval(interval);
+  }, [muteUntil]);
+
+  // Register sender browser cookie & remember sender IP hash when signed in
+  useEffect(() => {
+    if (!user) {
+      setSenderIpHashes(new Set());
+      return;
+    }
+    const storageKey = `beaconmail-sender-ips:${user.uid}`;
+    let existing: string[] = [];
+    try {
+      const raw = localStorage.getItem(storageKey);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          existing = parsed.filter((v): v is string => typeof v === 'string' && v.length > 0).slice(0, 5);
+        }
+      }
+    } catch {
+      // Ignore storage errors
+    }
+    if (existing.length > 0) {
+      setSenderIpHashes(new Set(existing));
+    }
+
+    let cancelled = false;
+    void registerSenderShield(user.uid).then(({ ipHash }) => {
+      if (cancelled || !ipHash) return;
+      const merged = [ipHash, ...existing.filter((x) => x !== ipHash)].slice(0, 5);
+      setSenderIpHashes(new Set(merged));
+      try {
+        localStorage.setItem(storageKey, JSON.stringify(merged));
+      } catch {
+        // Ignore storage errors
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [user]);
+
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
@@ -131,6 +195,7 @@ function WorkspaceApp() {
         setEvents([]);
         setApiKeys([]);
         setSelectedEmailId(null);
+        setMuteUntil(0);
         seenEventIdsRef.current = null;
         setLoadingData(false);
       }
@@ -312,11 +377,11 @@ function WorkspaceApp() {
   }, [detectedBaseUrl, profile]);
 
   const dashboardData = useMemo(
-    () => assembleDashboardPayload(allEmailDocs, events, appConfig),
-    [allEmailDocs, events, appConfig]
+    () => assembleDashboardPayload(allEmailDocs, events, appConfig, senderIpHashes),
+    [allEmailDocs, events, appConfig, senderIpHashes]
   );
 
-  // Trigger real-time chime + live toast when a brand-new open/click arrives
+  // Trigger real-time chime + live toast when a brand-new open/click arrives (or auto-discard during Sent-folder mute)
   useEffect(() => {
     if (!user || loadingData) return;
     const incomingIds = new Set(dashboardData.recentActivity.map((a) => a.id));
@@ -324,15 +389,24 @@ function WorkspaceApp() {
       seenEventIdsRef.current = incomingIds;
       return;
     }
-    const newestUnseen = dashboardData.recentActivity.find(
+    const unseenItems = dashboardData.recentActivity.filter(
       (item) => !seenEventIdsRef.current!.has(item.id)
     );
     for (const id of incomingIds) {
       seenEventIdsRef.current.add(id);
     }
-    if (newestUnseen) {
-      showLiveAlert(newestUnseen);
+    if (unseenItems.length === 0) return;
+
+    if (muteUntilRef.current > Date.now()) {
+      for (const item of unseenItems) {
+        if (!item.isTest) {
+          void deleteTrackingEvent(item.id).catch(() => {});
+        }
+      }
+      return;
     }
+
+    showLiveAlert(unseenItems[0]);
   }, [dashboardData.recentActivity, loadingData, showLiveAlert, user]);
 
   // Keep active Muse AI connector stats snapshots synced with dashboard metrics
@@ -441,6 +515,39 @@ function WorkspaceApp() {
           Test
         </button>
       </div>
+
+      {/* Sent-folder Self-View Mute Toggle */}
+      <button
+        type="button"
+        onClick={() => {
+          if (muteRemainingSec > 0) {
+            setMuteUntil(0);
+          } else {
+            setMuteUntil(Date.now() + 2 * 60 * 1000);
+          }
+        }}
+        title="Turn on before opening your Gmail Sent folder so your own views are ignored for 2 minutes"
+        aria-pressed={muteRemainingSec > 0}
+        className={`w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+          muteRemainingSec > 0
+            ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700/70'
+            : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700/80'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2">
+          <ShieldCheck
+            className={`w-3.5 h-3.5 shrink-0 ${
+              muteRemainingSec > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-blue-700 dark:text-blue-400'
+            }`}
+          />
+          {muteRemainingSec > 0 ? 'Ignoring my views' : 'Checking Sent?'}
+        </span>
+        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+          {muteRemainingSec > 0
+            ? `${Math.floor(muteRemainingSec / 60)}:${String(muteRemainingSec % 60).padStart(2, '0')}`
+            : 'Mute 2m'}
+        </span>
+      </button>
 
       {/* Signed-in user account footer */}
       <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
@@ -674,24 +781,39 @@ function WorkspaceApp() {
               <Eye className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
             )}
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              setSelectedEmailId(liveToast.emailId);
-              setLiveToast(null);
-            }}
-            className="flex-1 text-left min-w-0 cursor-pointer"
-          >
-            <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-              {liveToast.type === 'click' ? 'New link click' : 'New email view'}
-            </p>
-            <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300 truncate">
-              {liveToast.recipient} · {liveToast.subject}
-            </p>
-            <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
-              {liveToast.client} · Click to inspect
-            </p>
-          </button>
+          <div className="flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => {
+                setSelectedEmailId(liveToast.emailId);
+                setLiveToast(null);
+              }}
+              className="w-full text-left cursor-pointer"
+            >
+              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                {liveToast.type === 'click' ? 'New link click' : 'New email view'}
+              </p>
+              <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300 truncate">
+                {liveToast.recipient} · {liveToast.subject}
+              </p>
+              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                {liveToast.client} · Click to inspect
+              </p>
+            </button>
+            <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const evId = liveToast.id;
+                  setLiveToast(null);
+                  void deleteTrackingEvent(evId).catch(() => {});
+                }}
+                className="text-[11px] font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
+              >
+                That was me (ignore view)
+              </button>
+            </div>
+          </div>
           <button
             type="button"
             onClick={() => setLiveToast(null)}
@@ -709,6 +831,7 @@ function WorkspaceApp() {
         onClose={() => setSelectedEmailId(null)}
         onTestOpen={handleTestOpen}
         onDelete={handleDeleteEmail}
+        onDismissEvent={deleteTrackingEvent}
       />
     </div>
   );

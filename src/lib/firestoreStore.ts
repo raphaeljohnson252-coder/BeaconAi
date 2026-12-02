@@ -141,7 +141,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfileRecord> 
         displayName: typeof data.displayName === 'string' ? data.displayName : user.displayName || '',
         customBaseUrl: typeof data.customBaseUrl === 'string' ? data.customBaseUrl : '',
         ignoreInitialSeconds:
-          typeof data.ignoreInitialSeconds === 'number' ? data.ignoreInitialSeconds : 5,
+          typeof data.ignoreInitialSeconds === 'number' ? data.ignoreInitialSeconds : 30,
       };
     }
 
@@ -150,7 +150,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfileRecord> 
       email: sanitizeText(user.email || '', 254),
       displayName: sanitizeText(user.displayName || user.email?.split('@')[0] || 'Team Member', 120),
       customBaseUrl: '',
-      ignoreInitialSeconds: 5,
+      ignoreInitialSeconds: 30,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -160,7 +160,7 @@ export async function ensureUserProfile(user: User): Promise<UserProfileRecord> 
       email: fresh.email,
       displayName: fresh.displayName,
       customBaseUrl: '',
-      ignoreInitialSeconds: 5,
+      ignoreInitialSeconds: 30,
     };
   } catch (err) {
     handleFirestoreError(err, OperationType.WRITE, path);
@@ -363,6 +363,15 @@ export async function deleteUserTracker(
   }
 }
 
+export async function deleteTrackingEvent(eventId: string): Promise<void> {
+  const path = `trackingEvents/${eventId}`;
+  try {
+    await deleteDoc(doc(db, 'trackingEvents', eventId));
+  } catch (err) {
+    handleFirestoreError(err, OperationType.DELETE, path);
+  }
+}
+
 export async function generateUserConnectorKey(
   uid: string,
   name: string,
@@ -552,7 +561,8 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
 export function assembleDashboardPayload(
   emailDocs: StoredEmailDoc[],
   eventDocs: StoredEventDoc[],
-  config: AppConfig
+  config: AppConfig,
+  senderIpHashes?: Set<string>
 ): DashboardPayload {
   const opensByEmail = new Map<string, OpenEvent[]>();
   const clicksByLink = new Map<string, ClickEvent[]>();
@@ -561,6 +571,8 @@ export function assembleDashboardPayload(
 
   for (const ev of sortedEvents) {
     if (ev.type === 'open') {
+      const matchedSenderIp =
+        Boolean(senderIpHashes && ev.ipHash && !ev.isTest && !ev.isProxy && senderIpHashes.has(ev.ipHash));
       const list = opensByEmail.get(ev.emailId) || [];
       list.push({
         id: ev.id,
@@ -568,7 +580,7 @@ export function assembleDashboardPayload(
         client: ev.client,
         device: ev.device,
         isProxy: ev.isProxy,
-        isSelfPreview: ev.isSelfPreview,
+        isSelfPreview: ev.isSelfPreview || matchedSenderIp,
         isTest: ev.isTest,
         ipHash: ev.ipHash,
       });

@@ -8,6 +8,7 @@ interface EmailDetailDrawerProps {
   onClose: () => void;
   onTestOpen: (token: string) => Promise<void>;
   onDelete: (id: string) => Promise<void>;
+  onDismissEvent: (eventId: string) => Promise<void>;
 }
 
 export function EmailDetailDrawer({
@@ -15,11 +16,13 @@ export function EmailDetailDrawer({
   onClose,
   onTestOpen,
   onDelete,
+  onDismissEvent,
 }: EmailDetailDrawerProps) {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [testing, setTesting] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [deleting, setDeleting] = useState(false);
+  const [dismissingEventId, setDismissingEventId] = useState<string | null>(null);
 
   if (!email) return null;
 
@@ -50,6 +53,15 @@ export function EmailDetailDrawer({
       onClose();
     } finally {
       setDeleting(false);
+    }
+  }
+
+  async function handleDismissEvent(eventId: string) {
+    setDismissingEventId(eventId);
+    try {
+      await onDismissEvent(eventId);
+    } finally {
+      setDismissingEventId(null);
     }
   }
 
@@ -256,7 +268,7 @@ export function EmailDetailDrawer({
                         {ev.isSelfPreview && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-slate-500 dark:text-slate-400">Filtered preview</span>
+                            <span className="text-slate-500 dark:text-slate-400">Filtered self-view</span>
                           </>
                         )}
                         {ev.isTest && (
@@ -267,9 +279,22 @@ export function EmailDetailDrawer({
                         )}
                       </div>
                     </div>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
-                      {formatExactTimestamp(ev.timestamp)}
-                    </span>
+                    <div className="flex flex-col items-end gap-1 shrink-0">
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                        {formatExactTimestamp(ev.timestamp)}
+                      </span>
+                      {!ev.isSelfPreview && (
+                        <button
+                          type="button"
+                          disabled={dismissingEventId === ev.id}
+                          onClick={() => void handleDismissEvent(ev.id)}
+                          title="Remove this event so your own open doesn't count as a recipient view"
+                          className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                        >
+                          {dismissingEventId === ev.id ? 'Removing...' : 'That was me'}
+                        </button>
+                      )}
+                    </div>
                   </li>
                 ))}
               </ul>

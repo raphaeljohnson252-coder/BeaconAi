@@ -299,6 +299,24 @@ function hashClientIp(req: Request): string {
   return sha256Hex(`beaconmail-ip:${rawIp}`).slice(0, 12);
 }
 
+function computeSenderCookieValue(ownerUid: string): string {
+  return sha256Hex(`beaconmail-sender:${ownerUid}`).slice(0, 24);
+}
+
+function parseCookieValue(cookieHeader: string | undefined, name: string): string {
+  if (!cookieHeader) return '';
+  const parts = cookieHeader.split(';');
+  for (const part of parts) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    const key = part.slice(0, idx).trim();
+    if (key === name) {
+      return decodeURIComponent(part.slice(idx + 1).trim());
+    }
+  }
+  return '';
+}
+
 interface VerifiedConnectorKey {
   keyHash: string;
   ownerUid: string;
@@ -434,6 +452,35 @@ export function createTrackingApp(): Express {
     });
   });
 
+  // Sender Self-View Shield: sets an HttpOnly sender cookie on this tracking domain & returns caller's hashed IP
+  app.post('/api/sender-shield', (req: Request, res: Response) => {
+    const body = (req.body || {}) as Record<string, unknown>;
+    const uid = typeof body.uid === 'string' ? body.uid.trim() : '';
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) {
+      res.status(400).json({ error: 'Invalid user identifier.' });
+      return;
+    }
+
+    const cookieVal = computeSenderCookieValue(uid);
+    const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'http').toLowerCase();
+    const isHttps = forwardedProto.includes('https');
+    const cookieAttrs = [
+      `bm_sender=${encodeURIComponent(cookieVal)}`,
+      'Path=/',
+      'Max-Age=31536000',
+      'HttpOnly',
+      isHttps ? 'SameSite=None' : 'SameSite=Lax',
+      ...(isHttps ? ['Secure'] : []),
+    ].join('; ');
+
+    res.setHeader('Set-Cookie', cookieAttrs);
+    res.set('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      ipHash: hashClientIp(req),
+    });
+  });
+
   // 1. PUBLIC 1x1 TRANSPARENT GIF TRACKING PIXEL
   app.get(['/t/:token.gif', '/t/:token'], async (req: Request, res: Response) => {
     const rawToken = String(req.params.token || '').replace(/\.gif$/i, '');
@@ -449,9 +496,13 @@ export function createTrackingApp(): Express {
           const ua = req.get('user-agent') || '';
           const parsed = parseUserAgent(ua);
           const isTest = req.query.test === '1';
-          const ignoreSec = typeof pixelDoc.ignoreInitialSeconds === 'number' ? pixelDoc.ignoreInitialSeconds : 5;
+          const ignoreSec = typeof pixelDoc.ignoreInitialSeconds === 'number' ? pixelDoc.ignoreInitialSeconds : 30;
           const createdMs = typeof pixelDoc.createdAt === 'string' ? Date.parse(pixelDoc.createdAt) : 0;
-          const isSelfPreview = !isTest && createdMs > 0 && Date.now() - createdMs < ignoreSec * 1000;
+          const withinGraceWindow = createdMs > 0 && Date.now() - createdMs < ignoreSec * 1000;
+          const senderCookie = parseCookieValue(req.headers.cookie, 'bm_sender');
+          const matchesSenderCookie =
+            senderCookie.length === 24 && senderCookie === computeSenderCookieValue(pixelDoc.ownerUid);
+          const isSelfPreview = !isTest && (withinGraceWindow || matchesSenderCookie);
 
           const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
           await fsCommit([
@@ -755,7 +806,7 @@ export function createTrackingApp(): Express {
           ownerUid: auth.ownerUid,
           emailId,
           connectorKeyHash: auth.keyHash,
-          ignoreInitialSeconds: 5,
+          ignoreInitialSeconds: 30,
         },
         serverTimestampFields: ['createdAt'],
         exists: false,

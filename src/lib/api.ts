@@ -15,6 +15,25 @@ export async function fetchServerInfo(): Promise<{ detectedBaseUrl: string }> {
   };
 }
 
+export async function registerSenderShield(uid: string): Promise<{ ipHash: string | null }> {
+  try {
+    const res = await fetch('/api/sender-shield', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      cache: 'no-store',
+      body: JSON.stringify({ uid }),
+    });
+    if (res.ok) {
+      const data = (await res.json()) as { ipHash?: string };
+      return { ipHash: typeof data.ipHash === 'string' ? data.ipHash : null };
+    }
+  } catch {
+    // Ignore network errors for optional sender shield
+  }
+  return { ipHash: null };
+}
+
 export async function triggerTestOpen(token: string): Promise<void> {
   const cacheBust = Date.now();
   const res = await fetch(`/t/${encodeURIComponent(token)}.gif?test=1&cb=${cacheBust}`, {
