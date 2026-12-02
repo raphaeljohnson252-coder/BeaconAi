@@ -36,7 +36,20 @@ import {
   subscribeGmailAccessToken,
 } from './firebase';
 import type { ActivityItem, ApiKeySummary, AppConfig, EmailReply } from './types';
-import { fetchServerInfo, registerSenderShield, triggerTestOpen } from './lib/api';
+import {
+  fetchServerInfo,
+  registerSenderShield,
+  triggerTestOpen,
+  workspaceBootstrap,
+  workspaceCreateBatchTrackers,
+  workspaceCreateTracker,
+  workspaceDeleteEvent,
+  workspaceDeleteTracker,
+  workspaceGenerateKey,
+  workspaceRevokeKey,
+  workspaceSaveConfig,
+} from './lib/api';
+import type { StorageBackend } from './lib/api';
 import {
   clearGmailMessageCache,
   fetchPixelFreeThreadMessages,
@@ -45,6 +58,7 @@ import {
 } from './lib/gmailReplies';
 import {
   assembleDashboardPayload,
+  computeSingleEmail,
   createBatchUserTrackers,
   createUserTracker,
   deleteTrackingEvent,
@@ -104,6 +118,7 @@ function WorkspaceApp() {
   const [detectedBaseUrl, setDetectedBaseUrl] = useState<string>(() =>
     typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'
   );
+  const [storageBackend, setStorageBackend] = useState<StorageBackend | null>(null);
   const [profile, setProfile] = useState<UserProfileRecord | null>(null);
   const [userEmails, setUserEmails] = useState<StoredEmailDoc[]>([]);
   const [museEmails, setMuseEmails] = useState<StoredEmailDoc[]>([]);
@@ -153,7 +168,10 @@ function WorkspaceApp() {
   }, [isDark]);
 
   useEffect(() => {
-    void fetchServerInfo().then((info) => setDetectedBaseUrl(info.detectedBaseUrl));
+    void fetchServerInfo().then((info) => {
+      setDetectedBaseUrl(info.detectedBaseUrl);
+      setStorageBackend(info.storageBackend);
+    });
   }, []);
 
   // Live countdown ticker when 2-minute Sent-folder self-view mute is active
@@ -254,13 +272,47 @@ function WorkspaceApp() {
     }
   }, []);
 
-  // Subscribe to real-time user-isolated Firestore collections when signed in
+  const refreshSupabaseWorkspace = useCallback(async (targetUser: User, silent = false) => {
+    try {
+      const payload = await workspaceBootstrap(targetUser);
+      setProfile(payload.profile);
+      setUserEmails(payload.emails);
+      setMuseEmails([]);
+      setEvents(payload.events);
+      setApiKeys(payload.apiKeys);
+      setRuntimeError(null);
+    } catch (err) {
+      if (!silent) {
+        setRuntimeError(err instanceof Error ? err.message : 'Unable to load workspace from Supabase.');
+      }
+    } finally {
+      setLoadingData(false);
+    }
+  }, []);
+
+  // Load & live-sync user workspace (Supabase PostgreSQL when configured, otherwise Firestore)
   useEffect(() => {
-    if (!authReady || !user) return;
+    if (!authReady || !user || !storageBackend) return;
     let active = true;
     setLoadingData(true);
     setRuntimeError(null);
     seenEventIdsRef.current = null;
+
+    if (storageBackend === 'supabase') {
+      void refreshSupabaseWorkspace(user, false);
+      const pollTimer = window.setInterval(() => {
+        if (active && document.visibilityState !== 'hidden') {
+          void refreshSupabaseWorkspace(user, true);
+        }
+      }, 5000);
+      return () => {
+        active = false;
+        window.clearInterval(pollTimer);
+        if (toastTimerRef.current !== null) {
+          window.clearTimeout(toastTimerRef.current);
+        }
+      };
+    }
 
     const uid = user.uid;
     void ensureUserProfile(user)
@@ -399,7 +451,7 @@ function WorkspaceApp() {
         window.clearTimeout(toastTimerRef.current);
       }
     };
-  }, [authReady, user]);
+  }, [authReady, user, storageBackend, refreshSupabaseWorkspace]);
 
   const allEmailDocs = useMemo(() => [...userEmails, ...museEmails], [userEmails, museEmails]);
   const allEmailDocsRef = useRef<StoredEmailDoc[]>(allEmailDocs);
@@ -513,7 +565,13 @@ function WorkspaceApp() {
       const repliesOnly = unseenItems.filter((item) => item.type === 'reply');
       for (const item of unseenItems) {
         if (item.type !== 'reply' && !item.isTest) {
-          void deleteTrackingEvent(item.id).catch(() => {});
+          if (storageBackend === 'supabase') {
+            void workspaceDeleteEvent(user, item.id)
+              .then(() => refreshSupabaseWorkspace(user, true))
+              .catch(() => {});
+          } else {
+            void deleteTrackingEvent(item.id).catch(() => {});
+          }
         }
       }
       if (repliesOnly.length > 0) {
@@ -525,9 +583,9 @@ function WorkspaceApp() {
     // Prioritize reply notification if multiple arrived simultaneously
     const priority = unseenItems.find((i) => i.type === 'reply') || unseenItems[0];
     showLiveAlert(priority);
-  }, [dashboardData.recentActivity, loadingData, showLiveAlert, user]);
+  }, [dashboardData.recentActivity, loadingData, refreshSupabaseWorkspace, showLiveAlert, storageBackend, user]);
 
-  // Keep active Muse AI connector stats snapshots synced only when tracked metrics actually change
+  // Keep active Muse AI connector stats snapshots synced on Firestore fallback only
   const activeKeyHashesKey = useMemo(
     () => apiKeys.filter((k) => !k.revoked).map((k) => k.id).join(','),
     [apiKeys]
@@ -552,6 +610,7 @@ function WorkspaceApp() {
   dashboardDataRef.current = dashboardData;
 
   useEffect(() => {
+    if (storageBackend !== 'firestore') return;
     if (!user || loadingData || !snapshotSyncDigest) return;
     if (lastSyncedSnapshotDigestRef.current === snapshotSyncDigest) return;
     const timer = window.setTimeout(() => {
@@ -559,7 +618,7 @@ function WorkspaceApp() {
       void syncActiveConnectorSnapshots(user.uid, apiKeysRef.current, dashboardDataRef.current);
     }, 4000);
     return () => window.clearTimeout(timer);
-  }, [user, loadingData, snapshotSyncDigest]);
+  }, [storageBackend, user, loadingData, snapshotSyncDigest]);
 
   const primaryActiveKeyHash = useMemo(
     () => apiKeys.find((k) => !k.revoked)?.id || '',
@@ -573,13 +632,31 @@ function WorkspaceApp() {
 
   async function handleDeleteEmail(id: string) {
     if (!user) return;
+    if (storageBackend === 'supabase') {
+      await workspaceDeleteTracker(user, id);
+      await refreshSupabaseWorkspace(user, true);
+      return;
+    }
     const docRecord = allEmailDocs.find((e) => e.id === id);
     if (!docRecord) return;
     await deleteUserTracker(user.uid, docRecord);
   }
 
+  async function handleDismissEvent(eventId: string) {
+    if (!user) return;
+    if (storageBackend === 'supabase') {
+      await workspaceDeleteEvent(user, eventId);
+      await refreshSupabaseWorkspace(user, true);
+      return;
+    }
+    await deleteTrackingEvent(eventId);
+  }
+
   async function handleTestOpen(token: string) {
     await triggerTestOpen(token);
+    if (user && storageBackend === 'supabase') {
+      await refreshSupabaseWorkspace(user, true);
+    }
   }
 
   function handleToggleSound() {
@@ -972,12 +1049,62 @@ function WorkspaceApp() {
               )}
               {activeTab === 'create' && (
                 <CreateTrackerView
-                  onCreateSingle={(input) =>
-                    createUserTracker(user.uid, input, appConfig, primaryActiveKeyHash)
-                  }
-                  onCreateBatch={(input) =>
-                    createBatchUserTrackers(user.uid, input, appConfig, primaryActiveKeyHash)
-                  }
+                  onCreateSingle={async (input) => {
+                    if (storageBackend === 'supabase') {
+                      const docRow = await workspaceCreateTracker(user, {
+                        ...input,
+                        ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
+                        connectorKeyHash: primaryActiveKeyHash,
+                      });
+                      await refreshSupabaseWorkspace(user, true);
+                      return computeSingleEmail(
+                        {
+                          id: docRow.id,
+                          token: docRow.token,
+                          recipient: docRow.recipient,
+                          recipientName: docRow.recipientName,
+                          subject: docRow.subject,
+                          campaign: docRow.campaign,
+                          notes: docRow.notes,
+                          source: docRow.source,
+                          createdAt: docRow.createdAt,
+                          opens: [],
+                          links: docRow.links.map((l) => ({ ...l, clicks: [] })),
+                        },
+                        appConfig.effectiveBaseUrl
+                      );
+                    }
+                    return createUserTracker(user.uid, input, appConfig, primaryActiveKeyHash);
+                  }}
+                  onCreateBatch={async (input) => {
+                    if (storageBackend === 'supabase') {
+                      const rows = await workspaceCreateBatchTrackers(user, {
+                        ...input,
+                        ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
+                        connectorKeyHash: primaryActiveKeyHash,
+                      });
+                      await refreshSupabaseWorkspace(user, true);
+                      return rows.map((docRow) =>
+                        computeSingleEmail(
+                          {
+                            id: docRow.id,
+                            token: docRow.token,
+                            recipient: docRow.recipient,
+                            recipientName: docRow.recipientName,
+                            subject: docRow.subject,
+                            campaign: docRow.campaign,
+                            notes: docRow.notes,
+                            source: docRow.source,
+                            createdAt: docRow.createdAt,
+                            opens: [],
+                            links: docRow.links.map((l) => ({ ...l, clicks: [] })),
+                          },
+                          appConfig.effectiveBaseUrl
+                        )
+                      );
+                    }
+                    return createBatchUserTrackers(user.uid, input, appConfig, primaryActiveKeyHash);
+                  }}
                   onTestOpen={handleTestOpen}
                   onOpenDetail={(id) => setSelectedEmailId(id)}
                 />
@@ -986,9 +1113,30 @@ function WorkspaceApp() {
                 <MuseConnectView
                   config={appConfig}
                   keys={apiKeys}
-                  onSaveConfig={(cfg) => saveUserConfig(user.uid, cfg)}
-                  onGenerateKey={(name) => generateUserConnectorKey(user.uid, name, dashboardData)}
-                  onRevokeKey={(keyHash) => revokeUserConnectorKey(keyHash)}
+                  onSaveConfig={async (cfg) => {
+                    if (storageBackend === 'supabase') {
+                      await workspaceSaveConfig(user, cfg);
+                      await refreshSupabaseWorkspace(user, true);
+                      return;
+                    }
+                    await saveUserConfig(user.uid, cfg);
+                  }}
+                  onGenerateKey={async (name) => {
+                    if (storageBackend === 'supabase') {
+                      const created = await workspaceGenerateKey(user, name);
+                      await refreshSupabaseWorkspace(user, true);
+                      return created;
+                    }
+                    return generateUserConnectorKey(user.uid, name, dashboardData);
+                  }}
+                  onRevokeKey={async (keyHash) => {
+                    if (storageBackend === 'supabase') {
+                      await workspaceRevokeKey(user, keyHash);
+                      await refreshSupabaseWorkspace(user, true);
+                      return;
+                    }
+                    await revokeUserConnectorKey(keyHash);
+                  }}
                 />
               )}
               {activeTab === 'links' && (
@@ -1053,7 +1201,7 @@ function WorkspaceApp() {
                   onClick={() => {
                     const evId = liveToast.id;
                     setLiveToast(null);
-                    void deleteTrackingEvent(evId).catch(() => {});
+                    void handleDismissEvent(evId).catch(() => {});
                   }}
                   className="text-[11px] font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
                 >
@@ -1097,7 +1245,7 @@ function WorkspaceApp() {
         onClose={() => setSelectedEmailId(null)}
         onTestOpen={handleTestOpen}
         onDelete={handleDeleteEmail}
-        onDismissEvent={deleteTrackingEvent}
+        onDismissEvent={handleDismissEvent}
       />
     </div>
   );

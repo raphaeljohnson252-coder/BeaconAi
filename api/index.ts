@@ -3,6 +3,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import type { Express, Request, Response } from 'express';
+import { createClient } from '@supabase/supabase-js';
+import type { SupabaseClient } from '@supabase/supabase-js';
 
 type DeviceCategory = 'Desktop' | 'Mobile' | 'Proxy' | 'Unknown';
 
@@ -52,7 +54,108 @@ const DOC_BASE_PATH = `projects/${FB_CONFIG.projectId}/databases/${DB_ID}/docume
 const REST_BASE_URL = `https://firestore.googleapis.com/v1/${DOC_BASE_PATH}`;
 
 // =========================================================================
-// Minimal Firestore REST Value Encoders / Decoders
+// Server-Side Supabase PostgreSQL Client (Preferred when env vars are set)
+// =========================================================================
+let cachedSupabaseClient: SupabaseClient | null | undefined;
+
+function getSupabaseAdmin(): SupabaseClient | null {
+  if (cachedSupabaseClient !== undefined) return cachedSupabaseClient;
+  const rawUrl = (process.env.SUPABASE_URL || '').trim();
+  const serviceKey = (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim();
+  if (!rawUrl || !serviceKey) {
+    cachedSupabaseClient = null;
+    return null;
+  }
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
+      cachedSupabaseClient = null;
+      return null;
+    }
+    cachedSupabaseClient = createClient(parsed.origin, serviceKey, {
+      auth: {
+        persistSession: false,
+        autoRefreshToken: false,
+      },
+    });
+    return cachedSupabaseClient;
+  } catch {
+    cachedSupabaseClient = null;
+    return null;
+  }
+}
+
+// =========================================================================
+// Firebase ID Token Verification (Server-Side Auth Gate for /api/workspace/*)
+// =========================================================================
+interface VerifiedUser {
+  uid: string;
+  email: string;
+  displayName: string;
+}
+
+const verifiedTokenCache = new Map<string, { user: VerifiedUser; expiresAt: number }>();
+
+async function verifyFirebaseUser(req: Request): Promise<VerifiedUser | null> {
+  const authHeader = req.headers.authorization;
+  if (typeof authHeader !== 'string' || !authHeader.toLowerCase().startsWith('bearer ')) {
+    return null;
+  }
+  const idToken = authHeader.slice(7).trim();
+  if (!idToken || idToken.length < 40 || idToken.length > 8192) {
+    return null;
+  }
+  if (!FB_CONFIG.apiKey) {
+    return null;
+  }
+
+  const cacheKey = sha256Hex(idToken);
+  const now = Date.now();
+  const cached = verifiedTokenCache.get(cacheKey);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
+
+  try {
+    const res = await fetch(
+      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FB_CONFIG.apiKey)}`,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ idToken }),
+      }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        displayName?: string;
+        disabled?: boolean;
+      }>;
+    };
+    const account = data.users?.[0];
+    if (!account?.localId || account.disabled) return null;
+
+    const verified: VerifiedUser = {
+      uid: account.localId,
+      email: typeof account.email === 'string' ? account.email : '',
+      displayName: typeof account.displayName === 'string' ? account.displayName : '',
+    };
+
+    // Bounded short-lived cache (60s) to keep workspace polling fast
+    if (verifiedTokenCache.size > 500) {
+      verifiedTokenCache.clear();
+    }
+    verifiedTokenCache.set(cacheKey, { user: verified, expiresAt: now + 60_000 });
+    return verified;
+  } catch {
+    return null;
+  }
+}
+
+// =========================================================================
+// Minimal Firestore REST Fallback (used only when Supabase env vars are unset)
 // =========================================================================
 type FsValue =
   | { stringValue: string }
@@ -202,7 +305,7 @@ async function fsCommit(writes: CommitWrite[]): Promise<CommitResult> {
 }
 
 // =========================================================================
-// Helpers
+// Shared Helpers
 // =========================================================================
 function sha256Hex(value: string): string {
   return crypto.createHash('sha256').update(value).digest('hex');
@@ -335,6 +438,54 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
   return '';
 }
 
+function sendTransparentGif(res: Response): void {
+  res.status(200);
+  res.set({
+    'Content-Type': 'image/gif',
+    'Content-Length': String(TRANSPARENT_GIF.length),
+    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+    Pragma: 'no-cache',
+    Expires: '0',
+    'Cross-Origin-Resource-Policy': 'cross-origin',
+  });
+  res.end(TRANSPARENT_GIF);
+}
+
+interface ParsedLinkInput {
+  id: string;
+  token: string;
+  label: string;
+  destinationUrl: string;
+  createdAt: string;
+}
+
+function parseLinksArray(
+  rawLinks: unknown,
+  nowIso: string
+): { links: ParsedLinkInput[]; error?: string } {
+  const parsedLinks: ParsedLinkInput[] = [];
+  if (!Array.isArray(rawLinks)) {
+    return { links: parsedLinks };
+  }
+  for (const item of rawLinks.slice(0, 15)) {
+    const rawUrl = typeof item === 'string' ? item : (item as { url?: unknown })?.url;
+    if (typeof rawUrl === 'string' && !rawUrl.trim()) continue;
+    const validUrl = normalizeHttpUrl(rawUrl);
+    if (!validUrl) {
+      return { links: [], error: 'Each link must be a valid http:// or https:// URL.' };
+    }
+    const rawLabel = typeof item === 'object' && item ? (item as { label?: unknown }).label : '';
+    parsedLinks.push({
+      id: `lk_${crypto.randomBytes(8).toString('hex')}`,
+      token: generateToken(12),
+      label: sanitizeText(rawLabel, 100) || new URL(validUrl).hostname,
+      destinationUrl: validUrl,
+      createdAt: nowIso,
+    });
+  }
+  return { links: parsedLinks };
+}
+
 interface VerifiedConnectorKey {
   keyHash: string;
   ownerUid: string;
@@ -359,12 +510,38 @@ async function resolveConnectorKey(
   }
 
   const keyHash = sha256Hex(candidate);
+  const supabase = getSupabaseAdmin();
+
+  if (supabase) {
+    const { data, error } = await supabase
+      .from('connector_keys')
+      .select('key_hash, owner_uid, revoked, last_used_at')
+      .eq('key_hash', keyHash)
+      .maybeSingle();
+
+    if (error || !data || data.revoked === true || typeof data.owner_uid !== 'string') {
+      return null;
+    }
+
+    if (options.touchLastUsed) {
+      const lastUsedMs = typeof data.last_used_at === 'string' ? Date.parse(data.last_used_at) : 0;
+      if (!Number.isFinite(lastUsedMs) || Date.now() - lastUsedMs > 15 * 60 * 1000) {
+        void supabase
+          .from('connector_keys')
+          .update({ last_used_at: new Date().toISOString() })
+          .eq('key_hash', keyHash);
+      }
+    }
+
+    return { keyHash, ownerUid: data.owner_uid };
+  }
+
+  // Firestore fallback
   const keyDoc = await fsGetDoc(`connectorKeys/${keyHash}`);
   if (!keyDoc || keyDoc.revoked === true || typeof keyDoc.ownerUid !== 'string') {
     return null;
   }
 
-  // Throttle lastUsedAt writes to at most once per hour (never write on read-only stats queries)
   if (options.touchLastUsed) {
     const lastUsedMs = typeof keyDoc.lastUsedAt === 'string' ? Date.parse(keyDoc.lastUsedAt) : 0;
     const staleMs = 60 * 60 * 1000;
@@ -472,10 +649,11 @@ export function createTrackingApp(): Express {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '1mb' }));
 
-  // Public server info (returns active detected base URL)
+  // Public server info (returns active detected base URL & storage backend)
   app.get('/api/server-info', (req: Request, res: Response) => {
     res.json({
       detectedBaseUrl: getDetectedBaseUrl(req),
+      storageBackend: getSupabaseAdmin() ? 'supabase' : 'firestore',
     });
   });
 
@@ -508,96 +686,635 @@ export function createTrackingApp(): Express {
     });
   });
 
+  // =========================================================================
+  // AUTHENTICATED SUPABASE WORKSPACE ROUTES (/api/workspace/*)
+  // Verified server-side via Firebase ID Token; all data isolated by owner_uid
+  // =========================================================================
+  app.get('/api/workspace/bootstrap', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured on this server.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    try {
+      let { data: profileRow, error: profileErr } = await supabase
+        .from('user_profiles')
+        .select('uid, email, display_name, custom_base_url, ignore_initial_seconds')
+        .eq('uid', user.uid)
+        .maybeSingle();
+
+      if (profileErr) {
+        console.error('Supabase profile read failed:', profileErr.message);
+        res.status(500).json({ error: 'Unable to load workspace profile. Confirm the Supabase SQL schema has been applied.' });
+        return;
+      }
+
+      if (!profileRow) {
+        const defaultProfile = {
+          uid: user.uid,
+          email: sanitizeText(user.email, 254),
+          display_name: sanitizeText(user.displayName, 120),
+          custom_base_url: '',
+          ignore_initial_seconds: 30,
+        };
+        const { data: inserted, error: insertErr } = await supabase
+          .from('user_profiles')
+          .upsert(defaultProfile, { onConflict: 'uid' })
+          .select('uid, email, display_name, custom_base_url, ignore_initial_seconds')
+          .single();
+        if (insertErr) {
+          console.error('Supabase profile upsert failed:', insertErr.message);
+          res.status(500).json({ error: 'Unable to initialize workspace profile.' });
+          return;
+        }
+        profileRow = inserted;
+      }
+
+      const [emailsRes, eventsRes, keysRes] = await Promise.all([
+        supabase
+          .from('tracked_emails')
+          .select('id, owner_uid, token, recipient, recipient_name, subject, campaign, notes, source, links, connector_key_hash, created_at')
+          .eq('owner_uid', user.uid)
+          .order('created_at', { ascending: false })
+          .limit(1000),
+        supabase
+          .from('tracking_events')
+          .select('id, owner_uid, email_id, token, type, client, device, is_proxy, is_self_preview, is_test, ip_hash, link_id, link_label, timestamp')
+          .eq('owner_uid', user.uid)
+          .order('timestamp', { ascending: false })
+          .limit(5000),
+        supabase
+          .from('connector_keys')
+          .select('key_hash, name, prefix, created_at, last_used_at, revoked')
+          .eq('owner_uid', user.uid)
+          .order('created_at', { ascending: false })
+          .limit(50),
+      ]);
+
+      if (emailsRes.error || eventsRes.error || keysRes.error) {
+        console.error('Supabase workspace load failed:', {
+          emails: emailsRes.error?.message,
+          events: eventsRes.error?.message,
+          keys: keysRes.error?.message,
+        });
+        res.status(500).json({ error: 'Unable to load tracked emails from Supabase.' });
+        return;
+      }
+
+      const profile = {
+        uid: profileRow.uid,
+        email: profileRow.email || user.email,
+        displayName: profileRow.display_name || user.displayName,
+        customBaseUrl: profileRow.custom_base_url || '',
+        ignoreInitialSeconds:
+          typeof profileRow.ignore_initial_seconds === 'number' ? profileRow.ignore_initial_seconds : 30,
+      };
+
+      const emails = (emailsRes.data || []).map((row) => ({
+        id: row.id,
+        ownerUid: row.owner_uid,
+        token: row.token,
+        recipient: row.recipient,
+        recipientName: row.recipient_name || '',
+        subject: row.subject,
+        campaign: row.campaign || 'General Outreach',
+        notes: row.notes || '',
+        source: row.source || 'dashboard',
+        links: Array.isArray(row.links) ? row.links : [],
+        connectorKeyHash: row.connector_key_hash || '',
+        createdAt: row.created_at || new Date().toISOString(),
+        collectionName: row.source === 'muse-api' ? 'muse-trackers' : 'user-emails',
+      }));
+
+      const events = (eventsRes.data || []).map((row) => ({
+        id: row.id,
+        ownerUid: row.owner_uid,
+        emailId: row.email_id,
+        token: row.token,
+        type: row.type === 'click' ? 'click' : 'open',
+        client: row.client || 'Email Client',
+        device: row.device || 'Unknown',
+        isProxy: Boolean(row.is_proxy),
+        isSelfPreview: Boolean(row.is_self_preview),
+        isTest: Boolean(row.is_test),
+        ipHash: row.ip_hash || '',
+        linkId: row.link_id || '',
+        linkLabel: row.link_label || '',
+        timestamp: row.timestamp || new Date().toISOString(),
+      }));
+
+      const apiKeys = (keysRes.data || []).map((row) => ({
+        id: row.key_hash,
+        name: row.name || 'Muse AI Connector',
+        prefix: row.prefix || 'bm_live_',
+        createdAt: row.created_at || new Date().toISOString(),
+        lastUsedAt: row.last_used_at || null,
+        revoked: Boolean(row.revoked),
+      }));
+
+      res.set('Cache-Control', 'no-store');
+      res.json({ profile, emails, events, apiKeys });
+    } catch (err) {
+      console.error('Workspace bootstrap error:', err);
+      res.status(500).json({ error: 'Unable to load workspace.' });
+    }
+  });
+
+  app.patch('/api/workspace/config', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const updates: Record<string, unknown> = {
+      updated_at: new Date().toISOString(),
+    };
+
+    if (typeof body.customBaseUrl === 'string') {
+      const trimmed = body.customBaseUrl.trim();
+      if (!trimmed) {
+        updates.custom_base_url = '';
+      } else {
+        const normalized = normalizeBaseUrl(trimmed);
+        if (!normalized || normalized.length > 512) {
+          res.status(400).json({ error: 'Custom base URL must start with http:// or https://.' });
+          return;
+        }
+        updates.custom_base_url = normalized;
+      }
+    }
+
+    if (typeof body.ignoreInitialSeconds === 'number' && Number.isFinite(body.ignoreInitialSeconds)) {
+      updates.ignore_initial_seconds = Math.max(0, Math.min(60, Math.round(body.ignoreInitialSeconds)));
+    }
+
+    const { error } = await supabase
+      .from('user_profiles')
+      .update(updates)
+      .eq('uid', user.uid);
+
+    if (error) {
+      console.error('Supabase config update failed:', error.message);
+      res.status(500).json({ error: 'Unable to save workspace settings.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/trackers', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const ignoreInitialSeconds =
+      typeof body.ignoreInitialSeconds === 'number' && Number.isFinite(body.ignoreInitialSeconds)
+        ? Math.max(0, Math.min(60, Math.round(body.ignoreInitialSeconds)))
+        : 30;
+    const rawKeyHash = typeof body.connectorKeyHash === 'string' ? body.connectorKeyHash.trim() : '';
+    const connectorKeyHash = /^[a-f0-9]{64}$/.test(rawKeyHash) ? rawKeyHash : '';
+
+    const entries: Array<{
+      recipient: string;
+      recipientName: string;
+      subject: string;
+      campaign: string;
+      notes: string;
+      source: 'dashboard' | 'batch-csv';
+    }> = [];
+
+    if (Array.isArray(body.recipients)) {
+      if (body.recipients.length === 0) {
+        res.status(400).json({ error: 'Enter at least one recipient.' });
+        return;
+      }
+      if (body.recipients.length > 100) {
+        res.status(400).json({ error: 'Batch limit is 100 recipients per request.' });
+        return;
+      }
+      const defaultSubject = sanitizeText(body.subject, 240);
+      const campaign = sanitizeText(body.campaign, 100) || 'Batch Outreach';
+      for (const item of body.recipients) {
+        const rec = item as { recipient?: unknown; recipientName?: unknown; subject?: unknown };
+        const recipient = sanitizeText(rec?.recipient, 254);
+        const subject = sanitizeText(rec?.subject, 240) || defaultSubject;
+        if (!recipient) {
+          res.status(400).json({ error: 'Every row requires a recipient email.' });
+          return;
+        }
+        if (!subject) {
+          res.status(400).json({ error: 'Email subject is required.' });
+          return;
+        }
+        entries.push({
+          recipient,
+          recipientName: sanitizeText(rec?.recipientName, 120),
+          subject,
+          campaign,
+          notes: '',
+          source: 'batch-csv',
+        });
+      }
+    } else {
+      const recipient = sanitizeText(body.recipient, 254);
+      const subject = sanitizeText(body.subject, 240);
+      if (!recipient) {
+        res.status(400).json({ error: 'Recipient email is required.' });
+        return;
+      }
+      if (!subject) {
+        res.status(400).json({ error: 'Email subject is required.' });
+        return;
+      }
+      entries.push({
+        recipient,
+        recipientName: sanitizeText(body.recipientName, 120),
+        subject,
+        campaign: sanitizeText(body.campaign, 100) || 'General Outreach',
+        notes: sanitizeText(body.notes, 500),
+        source: body.source === 'batch-csv' ? 'batch-csv' : 'dashboard',
+      });
+    }
+
+    const nowIso = new Date().toISOString();
+    const emailRows: Array<Record<string, unknown>> = [];
+    const linkRows: Array<Record<string, unknown>> = [];
+
+    for (const entry of entries) {
+      const { links: parsedLinks, error: linkErr } = parseLinksArray(body.links, nowIso);
+      if (linkErr) {
+        res.status(400).json({ error: linkErr });
+        return;
+      }
+      const emailId = `em_${crypto.randomBytes(12).toString('hex')}`;
+      const token = generateToken(14);
+      emailRows.push({
+        id: emailId,
+        owner_uid: user.uid,
+        token,
+        recipient: entry.recipient,
+        recipient_name: entry.recipientName,
+        subject: entry.subject,
+        campaign: entry.campaign,
+        notes: entry.notes,
+        source: entry.source,
+        links: parsedLinks,
+        connector_key_hash: connectorKeyHash,
+        ignore_initial_seconds: ignoreInitialSeconds,
+        created_at: nowIso,
+      });
+
+      for (const lnk of parsedLinks) {
+        linkRows.push({
+          link_token: lnk.token,
+          owner_uid: user.uid,
+          email_id: emailId,
+          link_id: lnk.id,
+          label: lnk.label,
+          destination_url: lnk.destinationUrl,
+          connector_key_hash: connectorKeyHash,
+          created_at: nowIso,
+        });
+      }
+    }
+
+    const { error: insertEmailsErr } = await supabase.from('tracked_emails').insert(emailRows);
+    if (insertEmailsErr) {
+      console.error('Supabase insert tracked_emails failed:', insertEmailsErr.message);
+      res.status(500).json({ error: 'Unable to save tracker to Supabase.' });
+      return;
+    }
+
+    if (linkRows.length > 0) {
+      const { error: insertLinksErr } = await supabase.from('link_tokens').insert(linkRows);
+      if (insertLinksErr) {
+        console.error('Supabase insert link_tokens failed:', insertLinksErr.message);
+        res.status(500).json({ error: 'Unable to save tracked links to Supabase.' });
+        return;
+      }
+    }
+
+    const createdDocs = emailRows.map((row) => ({
+      id: String(row.id),
+      ownerUid: String(row.owner_uid),
+      token: String(row.token),
+      recipient: String(row.recipient),
+      recipientName: String(row.recipient_name),
+      subject: String(row.subject),
+      campaign: String(row.campaign),
+      notes: String(row.notes),
+      source: row.source as 'dashboard' | 'batch-csv',
+      links: row.links as ParsedLinkInput[],
+      connectorKeyHash: String(row.connector_key_hash),
+      createdAt: String(row.created_at),
+      collectionName: 'user-emails' as const,
+    }));
+
+    res.status(201).json({ emails: createdDocs });
+  });
+
+  app.delete('/api/workspace/trackers/:id', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const emailId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(emailId)) {
+      res.status(400).json({ error: 'Invalid tracker ID.' });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('tracked_emails')
+      .delete()
+      .eq('id', emailId)
+      .eq('owner_uid', user.uid);
+
+    if (error) {
+      console.error('Supabase delete tracker failed:', error.message);
+      res.status(500).json({ error: 'Unable to delete tracker.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.delete('/api/workspace/events/:id', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const eventId = String(req.params.id || '').trim();
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(eventId)) {
+      res.status(400).json({ error: 'Invalid event ID.' });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('tracking_events')
+      .delete()
+      .eq('id', eventId)
+      .eq('owner_uid', user.uid);
+
+    if (error) {
+      console.error('Supabase delete event failed:', error.message);
+      res.status(500).json({ error: 'Unable to delete event.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
+
+  app.post('/api/workspace/keys', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const safeName = sanitizeText(body.name, 80) || 'Muse AI Connector';
+    const secretKey = `bm_live_${crypto.randomBytes(24).toString('hex')}`;
+    const prefix = secretKey.slice(0, 14);
+    const keyHash = sha256Hex(secretKey);
+    const nowIso = new Date().toISOString();
+
+    const { error } = await supabase.from('connector_keys').insert({
+      key_hash: keyHash,
+      owner_uid: user.uid,
+      name: safeName,
+      prefix,
+      revoked: false,
+      created_at: nowIso,
+      last_used_at: null,
+    });
+
+    if (error) {
+      console.error('Supabase create key failed:', error.message);
+      res.status(500).json({ error: 'Unable to create connector API key.' });
+      return;
+    }
+
+    res.status(201).json({
+      key: {
+        id: keyHash,
+        name: safeName,
+        prefix,
+        createdAt: nowIso,
+        lastUsedAt: null,
+        revoked: false,
+      },
+      secretKey,
+    });
+  });
+
+  app.delete('/api/workspace/keys/:keyHash', async (req: Request, res: Response) => {
+    const supabase = getSupabaseAdmin();
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured.' });
+      return;
+    }
+
+    const user = await verifyFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+
+    const keyHash = String(req.params.keyHash || '').trim();
+    if (!/^[a-f0-9]{64}$/.test(keyHash)) {
+      res.status(400).json({ error: 'Invalid key identifier.' });
+      return;
+    }
+
+    const { error } = await supabase
+      .from('connector_keys')
+      .update({ revoked: true })
+      .eq('key_hash', keyHash)
+      .eq('owner_uid', user.uid);
+
+    if (error) {
+      console.error('Supabase revoke key failed:', error.message);
+      res.status(500).json({ error: 'Unable to revoke API key.' });
+      return;
+    }
+
+    res.json({ ok: true });
+  });
+
+  // =========================================================================
   // 1. PUBLIC 1x1 TRANSPARENT GIF TRACKING PIXEL
+  // =========================================================================
   app.get(['/t/:token.gif', '/t/:token'], async (req: Request, res: Response) => {
     const rawToken = String(req.params.token || '').replace(/\.gif$/i, '');
 
     try {
       if (/^[A-Za-z0-9_-]{12,64}$/.test(rawToken)) {
-        const pixelDoc = await fsGetDoc(`pixelTokens/${rawToken}`);
-        if (
-          pixelDoc &&
-          typeof pixelDoc.ownerUid === 'string' &&
-          typeof pixelDoc.emailId === 'string'
-        ) {
-          const ua = req.get('user-agent') || '';
-          const parsed = parseUserAgent(ua);
-          const isTest = req.query.test === '1';
-          const ignoreSec = typeof pixelDoc.ignoreInitialSeconds === 'number' ? pixelDoc.ignoreInitialSeconds : 30;
-          const createdMs = typeof pixelDoc.createdAt === 'string' ? Date.parse(pixelDoc.createdAt) : 0;
-          const withinGraceWindow = createdMs > 0 && Date.now() - createdMs < ignoreSec * 1000;
-          const senderCookie = parseCookieValue(req.headers.cookie, 'bm_sender');
-          const matchesSenderCookie =
-            senderCookie.length === 24 && senderCookie === computeSenderCookieValue(pixelDoc.ownerUid);
+        const supabase = getSupabaseAdmin();
+        const ua = req.get('user-agent') || '';
+        const parsed = parseUserAgent(ua);
+        const isTest = req.query.test === '1';
+        const senderCookie = parseCookieValue(req.headers.cookie, 'bm_sender');
 
-          // Never record views triggered by the sender's own signed-in browser
-          if (!isTest && matchesSenderCookie) {
-            res.status(200);
-            res.set({
-              'Content-Type': 'image/gif',
-              'Content-Length': String(TRANSPARENT_GIF.length),
-              'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-              Pragma: 'no-cache',
-              Expires: '0',
-              'Cross-Origin-Resource-Policy': 'cross-origin',
+        if (supabase) {
+          const { data: emailRow } = await supabase
+            .from('tracked_emails')
+            .select('id, owner_uid, ignore_initial_seconds, created_at')
+            .eq('token', rawToken)
+            .maybeSingle();
+
+          if (emailRow && typeof emailRow.owner_uid === 'string' && typeof emailRow.id === 'string') {
+            const matchesSenderCookie =
+              senderCookie.length === 24 && senderCookie === computeSenderCookieValue(emailRow.owner_uid);
+
+            // Never record views triggered by the sender's own signed-in browser
+            if (!isTest && matchesSenderCookie) {
+              sendTransparentGif(res);
+              return;
+            }
+
+            const ignoreSec =
+              typeof emailRow.ignore_initial_seconds === 'number' ? emailRow.ignore_initial_seconds : 30;
+            const createdMs = typeof emailRow.created_at === 'string' ? Date.parse(emailRow.created_at) : 0;
+            const withinGraceWindow = createdMs > 0 && Date.now() - createdMs < ignoreSec * 1000;
+            const isSelfPreview = !isTest && withinGraceWindow;
+            const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
+
+            await supabase.from('tracking_events').insert({
+              id: eventId,
+              owner_uid: emailRow.owner_uid,
+              email_id: emailRow.id,
+              token: rawToken,
+              type: 'open',
+              client: isTest ? 'Live Verification Test' : parsed.client,
+              device: isTest ? 'Desktop' : parsed.device,
+              is_proxy: isTest ? false : parsed.isProxy,
+              is_self_preview: isSelfPreview,
+              is_test: isTest,
+              ip_hash: hashClientIp(req),
+              link_id: '',
+              link_label: '',
             });
-            res.end(TRANSPARENT_GIF);
-            return;
           }
-
-          const isSelfPreview = !isTest && withinGraceWindow;
-
-          const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
-          await fsCommit([
-            {
-              docPath: `trackingEvents/${eventId}`,
-              fields: {
-                id: eventId,
-                ownerUid: pixelDoc.ownerUid,
-                emailId: pixelDoc.emailId,
-                token: rawToken,
-                type: 'open',
-                client: isTest ? 'Live Verification Test' : parsed.client,
-                device: isTest ? 'Desktop' : parsed.device,
-                isProxy: isTest ? false : parsed.isProxy,
-                isSelfPreview,
-                isTest,
-                ipHash: hashClientIp(req),
-                linkId: '',
-                linkLabel: '',
-              },
-              serverTimestampFields: ['timestamp'],
-              exists: false,
-            },
-          ]);
-
+        } else {
+          // Firestore fallback
+          const pixelDoc = await fsGetDoc(`pixelTokens/${rawToken}`);
           if (
-            !isSelfPreview &&
-            typeof pixelDoc.connectorKeyHash === 'string' &&
-            pixelDoc.connectorKeyHash.length === 64
+            pixelDoc &&
+            typeof pixelDoc.ownerUid === 'string' &&
+            typeof pixelDoc.emailId === 'string'
           ) {
-            const nowIso = new Date().toISOString();
-            await updateConnectorSnapshot(pixelDoc.connectorKeyHash, pixelDoc.ownerUid, (cur) => {
-              let newlyOpened = false;
-              const updatedRecent = cur.recentEmails.map((item) => {
-                if (item.id === pixelDoc.emailId) {
-                  if (item.views === 0 && item.clicks === 0) newlyOpened = true;
-                  return {
-                    ...item,
-                    views: item.views + 1,
-                    status: item.clicks > 0 ? 'clicked' : 'opened',
-                    lastOpenedAt: nowIso,
-                  };
-                }
-                return item;
+            const ignoreSec =
+              typeof pixelDoc.ignoreInitialSeconds === 'number' ? pixelDoc.ignoreInitialSeconds : 30;
+            const createdMs = typeof pixelDoc.createdAt === 'string' ? Date.parse(pixelDoc.createdAt) : 0;
+            const withinGraceWindow = createdMs > 0 && Date.now() - createdMs < ignoreSec * 1000;
+            const matchesSenderCookie =
+              senderCookie.length === 24 && senderCookie === computeSenderCookieValue(pixelDoc.ownerUid);
+
+            if (!isTest && matchesSenderCookie) {
+              sendTransparentGif(res);
+              return;
+            }
+
+            const isSelfPreview = !isTest && withinGraceWindow;
+            const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
+            await fsCommit([
+              {
+                docPath: `trackingEvents/${eventId}`,
+                fields: {
+                  id: eventId,
+                  ownerUid: pixelDoc.ownerUid,
+                  emailId: pixelDoc.emailId,
+                  token: rawToken,
+                  type: 'open',
+                  client: isTest ? 'Live Verification Test' : parsed.client,
+                  device: isTest ? 'Desktop' : parsed.device,
+                  isProxy: isTest ? false : parsed.isProxy,
+                  isSelfPreview,
+                  isTest,
+                  ipHash: hashClientIp(req),
+                  linkId: '',
+                  linkLabel: '',
+                },
+                serverTimestampFields: ['timestamp'],
+                exists: false,
+              },
+            ]);
+
+            if (
+              !isSelfPreview &&
+              typeof pixelDoc.connectorKeyHash === 'string' &&
+              pixelDoc.connectorKeyHash.length === 64
+            ) {
+              const nowIso = new Date().toISOString();
+              await updateConnectorSnapshot(pixelDoc.connectorKeyHash, pixelDoc.ownerUid, (cur) => {
+                let newlyOpened = false;
+                const updatedRecent = cur.recentEmails.map((item) => {
+                  if (item.id === pixelDoc.emailId) {
+                    if (item.views === 0 && item.clicks === 0) newlyOpened = true;
+                    return {
+                      ...item,
+                      views: item.views + 1,
+                      status: item.clicks > 0 ? 'clicked' : 'opened',
+                      lastOpenedAt: nowIso,
+                    };
+                  }
+                  return item;
+                });
+                return {
+                  ...cur,
+                  totalViews: cur.totalViews + 1,
+                  openedEmails: cur.openedEmails + (newlyOpened ? 1 : 0),
+                  recentEmails: updatedRecent,
+                };
               });
-              return {
-                ...cur,
-                totalViews: cur.totalViews + 1,
-                openedEmails: cur.openedEmails + (newlyOpened ? 1 : 0),
-                recentEmails: updatedRecent,
-              };
-            });
+            }
           }
         }
       }
@@ -605,19 +1322,12 @@ export function createTrackingApp(): Express {
       console.error('Pixel tracking error:', err);
     }
 
-    res.status(200);
-    res.set({
-      'Content-Type': 'image/gif',
-      'Content-Length': String(TRANSPARENT_GIF.length),
-      'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-      Pragma: 'no-cache',
-      Expires: '0',
-      'Cross-Origin-Resource-Policy': 'cross-origin',
-    });
-    res.end(TRANSPARENT_GIF);
+    sendTransparentGif(res);
   });
 
+  // =========================================================================
   // 2. PUBLIC TRACKED LINK REDIRECT ENDPOINT
+  // =========================================================================
   app.get('/c/:linkToken', async (req: Request, res: Response) => {
     const linkToken = String(req.params.linkToken || '');
     if (!/^[A-Za-z0-9_-]{12,64}$/.test(linkToken)) {
@@ -626,6 +1336,50 @@ export function createTrackingApp(): Express {
     }
 
     try {
+      const supabase = getSupabaseAdmin();
+      const parsed = parseUserAgent(req.get('user-agent') || '');
+
+      if (supabase) {
+        const { data: linkRow } = await supabase
+          .from('link_tokens')
+          .select('owner_uid, email_id, link_id, label, destination_url')
+          .eq('link_token', linkToken)
+          .maybeSingle();
+
+        if (!linkRow || typeof linkRow.destination_url !== 'string') {
+          res.status(404).type('text/plain').send('Tracking link not found.');
+          return;
+        }
+
+        const safeTarget = normalizeHttpUrl(linkRow.destination_url);
+        if (!safeTarget) {
+          res.status(400).type('text/plain').send('Invalid destination URL.');
+          return;
+        }
+
+        const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
+        await supabase.from('tracking_events').insert({
+          id: eventId,
+          owner_uid: linkRow.owner_uid,
+          email_id: linkRow.email_id,
+          token: linkToken,
+          type: 'click',
+          client: parsed.client,
+          device: parsed.device,
+          is_proxy: false,
+          is_self_preview: false,
+          is_test: false,
+          ip_hash: hashClientIp(req),
+          link_id: typeof linkRow.link_id === 'string' ? linkRow.link_id : '',
+          link_label: typeof linkRow.label === 'string' ? linkRow.label : '',
+        });
+
+        res.set('Cache-Control', 'no-store');
+        res.redirect(302, safeTarget);
+        return;
+      }
+
+      // Firestore fallback
       const linkDoc = await fsGetDoc(`linkTokens/${linkToken}`);
       if (!linkDoc || typeof linkDoc.destinationUrl !== 'string') {
         res.status(404).type('text/plain').send('Tracking link not found.');
@@ -639,7 +1393,6 @@ export function createTrackingApp(): Express {
       }
 
       if (typeof linkDoc.ownerUid === 'string' && typeof linkDoc.emailId === 'string') {
-        const parsed = parseUserAgent(req.get('user-agent') || '');
         const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
         await fsCommit([
           {
@@ -688,7 +1441,9 @@ export function createTrackingApp(): Express {
     }
   });
 
+  // =========================================================================
   // 3. MUSE AI OPENAPI SCHEMA
+  // =========================================================================
   app.get('/api/connect/openapi.json', (req: Request, res: Response) => {
     const baseUrl = getDetectedBaseUrl(req);
     res.json({
@@ -766,7 +1521,9 @@ export function createTrackingApp(): Express {
     });
   });
 
+  // =========================================================================
   // 4. MUSE AI CREATE TRACKER ENDPOINT (Per-User Isolated via Hashed API Key)
+  // =========================================================================
   app.post('/api/connect/create-tracker', async (req: Request, res: Response) => {
     const auth = await resolveConnectorKey(req, { touchLastUsed: true });
     if (!auth) {
@@ -795,114 +1552,138 @@ export function createTrackingApp(): Express {
     const nowIso = new Date().toISOString();
     const baseUrl = getDetectedBaseUrl(req);
 
-    const parsedLinks: Array<{
-      id: string;
-      token: string;
-      label: string;
-      destinationUrl: string;
-      createdAt: string;
-    }> = [];
-
-    if (Array.isArray(body?.links)) {
-      for (const item of body.links.slice(0, 15)) {
-        const rawUrl = typeof item === 'string' ? item : (item as { url?: unknown })?.url;
-        if (typeof rawUrl === 'string' && !rawUrl.trim()) continue;
-        const validUrl = normalizeHttpUrl(rawUrl);
-        if (!validUrl) {
-          res.status(400).json({ error: 'Each link must be a valid http:// or https:// URL.' });
-          return;
-        }
-        const rawLabel = typeof item === 'object' && item ? (item as { label?: unknown }).label : '';
-        parsedLinks.push({
-          id: `lk_${crypto.randomBytes(8).toString('hex')}`,
-          token: generateToken(12),
-          label: sanitizeText(rawLabel, 100) || new URL(validUrl).hostname,
-          destinationUrl: validUrl,
-          createdAt: nowIso,
-        });
-      }
-    }
-
-    const writes: CommitWrite[] = [
-      {
-        docPath: `museTrackers/${emailId}`,
-        fields: {
-          id: emailId,
-          ownerUid: auth.ownerUid,
-          token: pixelToken,
-          recipient,
-          recipientName,
-          subject,
-          campaign,
-          notes,
-          source: 'muse-api',
-          links: parsedLinks,
-          connectorKeyHash: auth.keyHash,
-        },
-        serverTimestampFields: ['createdAt'],
-        exists: false,
-      },
-      {
-        docPath: `pixelTokens/${pixelToken}`,
-        fields: {
-          token: pixelToken,
-          ownerUid: auth.ownerUid,
-          emailId,
-          connectorKeyHash: auth.keyHash,
-          ignoreInitialSeconds: 30,
-        },
-        serverTimestampFields: ['createdAt'],
-        exists: false,
-      },
-      ...parsedLinks.map((lnk) => ({
-        docPath: `linkTokens/${lnk.token}`,
-        fields: {
-          linkToken: lnk.token,
-          ownerUid: auth.ownerUid,
-          emailId,
-          linkId: lnk.id,
-          label: lnk.label,
-          destinationUrl: lnk.destinationUrl,
-          connectorKeyHash: auth.keyHash,
-        },
-        serverTimestampFields: ['createdAt'],
-        exists: false,
-      })),
-    ];
-
-    const commitResult = await fsCommit(writes);
-    if (!commitResult.ok) {
-      if (commitResult.status === 429 || commitResult.errorStatus === 'RESOURCE_EXHAUSTED') {
-        res.status(429).json({
-          error:
-            'Firestore daily free-tier write quota exceeded. Quota resets daily at 00:00 Pacific Time (08:00 WAT). Wait for reset or upgrade to a standard Firestore database.',
-          code: 'RESOURCE_EXHAUSTED',
-        });
-        return;
-      }
-      res.status(500).json({ error: 'Failed to persist tracker to database.' });
+    const { links: parsedLinks, error: linkError } = parseLinksArray(body?.links, nowIso);
+    if (linkError) {
+      res.status(400).json({ error: linkError });
       return;
     }
 
-    await updateConnectorSnapshot(auth.keyHash, auth.ownerUid, (cur) => ({
-      ...cur,
-      totalTracked: cur.totalTracked + 1,
-      recentEmails: [
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const { error: insertEmailErr } = await supabase.from('tracked_emails').insert({
+        id: emailId,
+        owner_uid: auth.ownerUid,
+        token: pixelToken,
+        recipient,
+        recipient_name: recipientName,
+        subject,
+        campaign,
+        notes,
+        source: 'muse-api',
+        links: parsedLinks,
+        connector_key_hash: auth.keyHash,
+        ignore_initial_seconds: 30,
+        created_at: nowIso,
+      });
+
+      if (insertEmailErr) {
+        console.error('Supabase create-tracker insert failed:', insertEmailErr.message);
+        res.status(500).json({ error: 'Failed to persist tracker to database.' });
+        return;
+      }
+
+      if (parsedLinks.length > 0) {
+        const { error: insertLinksErr } = await supabase.from('link_tokens').insert(
+          parsedLinks.map((lnk) => ({
+            link_token: lnk.token,
+            owner_uid: auth.ownerUid,
+            email_id: emailId,
+            link_id: lnk.id,
+            label: lnk.label,
+            destination_url: lnk.destinationUrl,
+            connector_key_hash: auth.keyHash,
+            created_at: nowIso,
+          }))
+        );
+        if (insertLinksErr) {
+          console.error('Supabase create-tracker links insert failed:', insertLinksErr.message);
+          res.status(500).json({ error: 'Failed to persist tracked links to database.' });
+          return;
+        }
+      }
+    } else {
+      // Firestore fallback
+      const writes: CommitWrite[] = [
         {
-          id: emailId,
-          recipient,
-          recipientName,
-          subject,
-          campaign,
-          status: 'unopened',
-          views: 0,
-          clicks: 0,
-          lastOpenedAt: '',
-          createdAt: nowIso,
+          docPath: `museTrackers/${emailId}`,
+          fields: {
+            id: emailId,
+            ownerUid: auth.ownerUid,
+            token: pixelToken,
+            recipient,
+            recipientName,
+            subject,
+            campaign,
+            notes,
+            source: 'muse-api',
+            links: parsedLinks,
+            connectorKeyHash: auth.keyHash,
+          },
+          serverTimestampFields: ['createdAt'],
+          exists: false,
         },
-        ...cur.recentEmails,
-      ].slice(0, 50),
-    }));
+        {
+          docPath: `pixelTokens/${pixelToken}`,
+          fields: {
+            token: pixelToken,
+            ownerUid: auth.ownerUid,
+            emailId,
+            connectorKeyHash: auth.keyHash,
+            ignoreInitialSeconds: 30,
+          },
+          serverTimestampFields: ['createdAt'],
+          exists: false,
+        },
+        ...parsedLinks.map((lnk) => ({
+          docPath: `linkTokens/${lnk.token}`,
+          fields: {
+            linkToken: lnk.token,
+            ownerUid: auth.ownerUid,
+            emailId,
+            linkId: lnk.id,
+            label: lnk.label,
+            destinationUrl: lnk.destinationUrl,
+            connectorKeyHash: auth.keyHash,
+          },
+          serverTimestampFields: ['createdAt'],
+          exists: false,
+        })),
+      ];
+
+      const commitResult = await fsCommit(writes);
+      if (!commitResult.ok) {
+        if (commitResult.status === 429 || commitResult.errorStatus === 'RESOURCE_EXHAUSTED') {
+          res.status(429).json({
+            error:
+              'Firestore daily free-tier write quota exceeded. Quota resets daily at 00:00 Pacific Time (08:00 WAT). Wait for reset or configure Supabase.',
+            code: 'RESOURCE_EXHAUSTED',
+          });
+          return;
+        }
+        res.status(500).json({ error: 'Failed to persist tracker to database.' });
+        return;
+      }
+
+      await updateConnectorSnapshot(auth.keyHash, auth.ownerUid, (cur) => ({
+        ...cur,
+        totalTracked: cur.totalTracked + 1,
+        recentEmails: [
+          {
+            id: emailId,
+            recipient,
+            recipientName,
+            subject,
+            campaign,
+            status: 'unopened',
+            views: 0,
+            clicks: 0,
+            lastOpenedAt: '',
+            createdAt: nowIso,
+          },
+          ...cur.recentEmails,
+        ].slice(0, 50),
+      }));
+    }
 
     const pixelUrl = `${baseUrl}/t/${pixelToken}.gif`;
     const pixelHtml = `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;opacity:0;" />`;
@@ -923,7 +1704,9 @@ export function createTrackingApp(): Express {
     });
   });
 
+  // =========================================================================
   // 5. MUSE AI STATS ENDPOINT (Per-User Isolated via Hashed API Key)
+  // =========================================================================
   app.get('/api/connect/stats', async (req: Request, res: Response) => {
     const auth = await resolveConnectorKey(req);
     if (!auth) {
@@ -933,8 +1716,89 @@ export function createTrackingApp(): Express {
 
     const campaignFilter = typeof req.query.campaign === 'string' ? req.query.campaign.trim().toLowerCase() : '';
     const limitRaw = Number(req.query.limit);
-    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(50, Math.round(limitRaw))) : 50;
+    const limit = Number.isFinite(limitRaw) ? Math.max(1, Math.min(200, Math.round(limitRaw))) : 50;
 
+    const supabase = getSupabaseAdmin();
+    if (supabase) {
+      const [emailsRes, eventsRes] = await Promise.all([
+        supabase
+          .from('tracked_emails')
+          .select('id, recipient, recipient_name, subject, campaign, created_at')
+          .eq('owner_uid', auth.ownerUid)
+          .order('created_at', { ascending: false })
+          .limit(500),
+        supabase
+          .from('tracking_events')
+          .select('email_id, type, is_self_preview, timestamp')
+          .eq('owner_uid', auth.ownerUid)
+          .eq('is_self_preview', false)
+          .limit(5000),
+      ]);
+
+      if (emailsRes.error || eventsRes.error) {
+        console.error('Supabase stats query failed:', emailsRes.error?.message || eventsRes.error?.message);
+        res.status(500).json({ error: 'Unable to load tracking statistics.' });
+        return;
+      }
+
+      const eventStats = new Map<string, { views: number; clicks: number; lastOpenedAt: string }>();
+      for (const ev of eventsRes.data || []) {
+        const cur = eventStats.get(ev.email_id) || { views: 0, clicks: 0, lastOpenedAt: '' };
+        if (ev.type === 'click') {
+          cur.clicks += 1;
+        } else {
+          cur.views += 1;
+          if (!cur.lastOpenedAt || (ev.timestamp && ev.timestamp > cur.lastOpenedAt)) {
+            cur.lastOpenedAt = ev.timestamp || '';
+          }
+        }
+        eventStats.set(ev.email_id, cur);
+      }
+
+      let openedEmails = 0;
+      let totalViews = 0;
+      let totalClicks = 0;
+
+      const allSummaries: SnapshotEmailSummary[] = (emailsRes.data || []).map((row) => {
+        const st = eventStats.get(row.id) || { views: 0, clicks: 0, lastOpenedAt: '' };
+        const status = st.clicks > 0 ? 'clicked' : st.views > 0 ? 'opened' : 'unopened';
+        if (st.views > 0 || st.clicks > 0) openedEmails += 1;
+        totalViews += st.views;
+        totalClicks += st.clicks;
+        return {
+          id: row.id,
+          recipient: row.recipient,
+          recipientName: row.recipient_name || '',
+          subject: row.subject,
+          campaign: row.campaign || 'Muse AI Outreach',
+          status,
+          views: st.views,
+          clicks: st.clicks,
+          lastOpenedAt: st.lastOpenedAt,
+          createdAt: row.created_at || '',
+        };
+      });
+
+      const totalTracked = allSummaries.length;
+      const filtered = campaignFilter
+        ? allSummaries.filter((e) => (e.campaign || '').toLowerCase() === campaignFilter)
+        : allSummaries;
+
+      res.json({
+        summary: {
+          totalTracked,
+          openedEmails,
+          openRate: totalTracked > 0 ? Math.round((openedEmails / totalTracked) * 1000) / 10 : 0,
+          totalViews,
+          totalClicks,
+        },
+        count: filtered.length,
+        emails: filtered.slice(0, limit),
+      });
+      return;
+    }
+
+    // Firestore fallback
     const snap = await fsGetDoc(`connectorKeys/${auth.keyHash}/snapshots/latest`);
     const totalTracked = typeof snap?.totalTracked === 'number' ? snap.totalTracked : 0;
     const openedEmails = typeof snap?.openedEmails === 'number' ? snap.openedEmails : 0;
