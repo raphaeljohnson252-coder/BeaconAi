@@ -22,69 +22,78 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
 
   return (
     <div className="space-y-8">
-      {/* KPI Strip — Flat single-elevation container with clean hairline dividers */}
-      <section aria-label="Key tracking metrics" className="bg-white border border-slate-200 rounded-lg">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200">
-          <div className="p-5">
-            <p className="text-xs font-medium text-slate-500">Tracked emails</p>
-            <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+      {/* KPI Strip */}
+      <section
+        aria-label="Key tracking metrics"
+        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+      >
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
+          <div className="p-5 lg:p-6">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked emails</p>
+            <p className="mt-2.5 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
               {metrics.totalTracked}
             </p>
-            <p className="mt-1 text-xs text-slate-500">
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
               Across {data.campaigns.length} {data.campaigns.length === 1 ? 'campaign' : 'campaigns'}
             </p>
           </div>
 
-          <div className="p-5">
-            <p className="text-xs font-medium text-slate-500">Unique opens</p>
-            <div className="mt-2 flex items-baseline gap-2.5">
-              <p className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="p-5 lg:p-6">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
+            <div className="mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
                 {metrics.openedEmails}
               </p>
-              <span className="text-sm font-medium text-emerald-700 font-mono tabular-nums">
+              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
                 {metrics.openRate.toFixed(1)}% rate
               </span>
             </div>
-            <p className="mt-1 text-xs text-slate-500">
-              Emails opened at least once
-            </p>
+            <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-emerald-600 dark:bg-emerald-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, metrics.openRate)}%` }}
+              />
+            </div>
           </div>
 
-          <div className="p-5">
-            <p className="text-xs font-medium text-slate-500">Total pixel views</p>
-            <p className="mt-2 text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="p-5 lg:p-6">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Total pixel views</p>
+            <p className="mt-2.5 text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
               {metrics.totalViews}
             </p>
-            <p className="mt-1 text-xs text-slate-500 font-mono tabular-nums">
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {metrics.proxyViews} via image proxy
             </p>
           </div>
 
-          <div className="p-5">
-            <p className="text-xs font-medium text-slate-500">Tracked link clicks</p>
-            <div className="mt-2 flex items-baseline gap-2.5">
-              <p className="text-2xl font-semibold text-slate-900 font-mono tabular-nums">
+          <div className="p-5 lg:p-6">
+            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked link clicks</p>
+            <div className="mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
                 {metrics.totalClicks}
               </p>
-              <span className="text-sm font-medium text-blue-700 font-mono tabular-nums">
+              <span className="text-xs font-medium text-blue-700 dark:text-blue-400 font-mono tabular-nums">
                 {metrics.clickRate.toFixed(1)}% CTR
               </span>
             </div>
-            <p className="mt-1 text-xs text-slate-500">
-              {metrics.clickedEmails} {metrics.clickedEmails === 1 ? 'email' : 'emails'} with clicks
-            </p>
+            <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <div
+                className="h-full bg-blue-700 dark:bg-blue-500 transition-all duration-300"
+                style={{ width: `${Math.min(100, metrics.clickRate)}%` }}
+              />
+            </div>
           </div>
         </div>
       </section>
 
       {/* Empty State Banner when no emails tracked yet */}
       {metrics.totalTracked === 0 && (
-        <section className="bg-white border border-slate-200 rounded-lg p-6 lg:p-8">
+        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 lg:p-8">
           <div className="max-w-3xl">
-            <h2 className="text-xl font-semibold text-slate-900 text-balance">
+            <h2 className="text-xl font-semibold text-slate-900 dark:text-white text-balance">
               Track opens and clicks on emails sent through Muse AI
             </h2>
-            <p className="mt-2 text-sm text-slate-600 leading-relaxed">
+            <p className="mt-2 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
               Streak CRM relies on a Gmail Chrome extension, so it misses emails sent directly by Muse AI.
               BeaconMail generates standard 1×1 transparent tracking pixels and tracked links—plus a REST API connector—so
               every email Muse AI sends logs real views and clicks here in real time.
@@ -93,7 +102,7 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
               <button
                 type="button"
                 onClick={() => onNavigate('create')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-4 h-4" />
                 Create First Tracker
@@ -101,7 +110,7 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
               <button
                 type="button"
                 onClick={() => onNavigate('muse')}
-                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plug className="w-4 h-4" />
                 Connect Muse AI Automatically
@@ -109,26 +118,26 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
             </div>
           </div>
 
-          <div className="mt-8 pt-6 border-t border-slate-200 grid grid-cols-1 md:grid-cols-3 gap-6">
+          <div className="mt-8 pt-6 border-t border-slate-200 dark:border-slate-800 grid grid-cols-1 md:grid-cols-3 gap-6">
             <div>
-              <p className="text-xs font-mono text-slate-500">01. Generate pixel</p>
-              <h3 className="mt-1 text-sm font-semibold text-slate-900">Manual or API-triggered</h3>
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">01. Generate pixel</p>
+              <h3 className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Manual or API-triggered</h3>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 Create a pixel here in seconds, batch-generate a campaign CSV, or let Muse AI call your personal connector API automatically.
               </p>
             </div>
             <div>
-              <p className="text-xs font-mono text-slate-500">02. Send via Muse AI</p>
-              <h3 className="mt-1 text-sm font-semibold text-slate-900">Works with any inbox</h3>
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">02. Send via Muse AI</p>
+              <h3 className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Works with any inbox</h3>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
                 Embed the 1×1 HTML image tag and optional tracked links into Muse AI&apos;s email draft—no browser extension required.
               </p>
             </div>
             <div>
-              <p className="text-xs font-mono text-slate-500">03. Measure real engagement</p>
-              <h3 className="mt-1 text-sm font-semibold text-slate-900">Views, clients, and clicks</h3>
-              <p className="mt-1 text-xs text-slate-600 leading-relaxed">
-                See exact open timestamps, detected email clients, image proxy flags, and click-throughs—and export CSV anytime.
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">03. Measure real engagement</p>
+              <h3 className="mt-1 text-sm font-semibold text-slate-900 dark:text-slate-100">Views, clients, and clicks</h3>
+              <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+                Hear a live alert chime as recipients open emails, inspect client/proxy details, and export CSV anytime.
               </p>
             </div>
           </div>
@@ -136,25 +145,25 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
       )}
 
       {/* 14-Day Activity Chart */}
-      <section className="bg-white border border-slate-200 rounded-lg p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200">
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-slate-200 dark:border-slate-800">
           <div>
-            <h2 className="text-base font-semibold text-slate-900">14-day engagement timeline</h2>
-            <p className="text-xs text-slate-500 mt-0.5">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">14-day engagement timeline</h2>
+            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
               Daily email pixel opens and tracked link clicks across all campaigns
             </p>
           </div>
-          <div className="flex items-center gap-5 text-xs text-slate-600">
+          <div className="flex flex-wrap items-center gap-5 text-xs text-slate-600 dark:text-slate-300">
             <span className="inline-flex items-center gap-2">
-              <span className="w-2.5 h-2.5 bg-blue-700 rounded-xs inline-block" aria-hidden="true" />
+              <span className="w-2.5 h-2.5 bg-blue-700 dark:bg-blue-500 rounded-xs inline-block" aria-hidden="true" />
               Opens
             </span>
             <span className="inline-flex items-center gap-2">
-              <span className="w-2.5 h-2.5 bg-emerald-600 rounded-xs inline-block" aria-hidden="true" />
+              <span className="w-2.5 h-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-xs inline-block" aria-hidden="true" />
               Clicks
             </span>
             {activeDay && (
-              <span className="font-mono tabular-nums text-slate-900 border-l border-slate-200 pl-4">
+              <span className="font-mono tabular-nums text-slate-900 dark:text-slate-100 border-l border-slate-200 dark:border-slate-700 pl-4">
                 {activeDay.label}: {activeDay.opens} opens · {activeDay.clicks} clicks
               </span>
             )}
@@ -173,28 +182,28 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
                   onMouseEnter={() => setHoveredIndex(idx)}
                   onMouseLeave={() => setHoveredIndex(null)}
                   className={`flex flex-col items-center h-full justify-end rounded-xs px-0.5 transition-colors ${
-                    isHovered ? 'bg-slate-50' : ''
+                    isHovered ? 'bg-slate-50 dark:bg-slate-800/60' : ''
                   }`}
                 >
                   <div className="w-full flex items-end justify-center gap-1 h-32">
                     <div
                       title={`${day.label}: ${day.opens} opens`}
-                      className="w-2.5 bg-blue-700 rounded-t-xs transition-opacity"
+                      className="w-2.5 bg-blue-700 dark:bg-blue-500 rounded-t-xs transition-opacity"
                       style={{
                         height: day.opens > 0 ? `${Math.max(8, openHeight)}%` : '2px',
-                        opacity: day.opens > 0 ? 1 : 0.16,
+                        opacity: day.opens > 0 ? 1 : 0.2,
                       }}
                     />
                     <div
                       title={`${day.label}: ${day.clicks} clicks`}
-                      className="w-2.5 bg-emerald-600 rounded-t-xs transition-opacity"
+                      className="w-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-t-xs transition-opacity"
                       style={{
                         height: day.clicks > 0 ? `${Math.max(8, clickHeight)}%` : '2px',
-                        opacity: day.clicks > 0 ? 1 : 0.16,
+                        opacity: day.clicks > 0 ? 1 : 0.2,
                       }}
                     />
                   </div>
-                  <span className="mt-2 text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap">
+                  <span className="mt-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
                     {idx % 2 === 0 || idx === dailySeries.length - 1 ? day.label.replace(' ', '\u00A0') : ''}
                   </span>
                 </div>
@@ -207,16 +216,18 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
       {/* Bottom 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Live Activity Feed */}
-        <section className="lg:col-span-7 bg-white border border-slate-200 rounded-lg">
-          <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
+        <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg">
+          <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
             <div>
-              <h2 className="text-base font-semibold text-slate-900">Recent recipient activity</h2>
-              <p className="text-xs text-slate-500 mt-0.5">Real-time pixel loads and link redirects</p>
+              <h2 className="text-base font-semibold text-slate-900 dark:text-white">Recent recipient activity</h2>
+              <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+                Real-time pixel loads and link redirects
+              </p>
             </div>
             <button
               type="button"
               onClick={() => onNavigate('emails')}
-              className="text-xs font-medium text-blue-700 hover:text-blue-800 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
             >
               View all emails
               <ArrowRight className="w-3.5 h-3.5" />
@@ -225,56 +236,66 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
 
           {recentActivity.length === 0 ? (
             <div className="px-6 py-12 text-center">
-              <p className="text-sm font-medium text-slate-700">No open or click events recorded yet</p>
-              <p className="mt-1 text-xs text-slate-500 max-w-md mx-auto">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                No open or click events recorded yet
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
                 Once a recipient opens an email containing your tracking pixel—or you run a live verification test—each event appears here immediately.
               </p>
             </div>
           ) : (
-            <ul className="divide-y divide-slate-200">
+            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
               {recentActivity.slice(0, 10).map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
                     onClick={() => onSelectEmail(item.emailId)}
-                    className="w-full text-left px-6 py-3.5 hover:bg-slate-50 transition-colors flex items-start justify-between gap-4 cursor-pointer"
+                    className="w-full text-left px-6 py-3.5 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors flex items-start justify-between gap-4 cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-sm">
                         {item.type === 'click' ? (
-                          <MousePointerClick className="w-4 h-4 text-blue-700 shrink-0" />
+                          <MousePointerClick className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
                         ) : (
-                          <Eye className="w-4 h-4 text-emerald-700 shrink-0" />
+                          <Eye className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0" />
                         )}
-                        <span className="font-medium text-slate-900 truncate">{item.recipient}</span>
-                        <span className="text-slate-400" aria-hidden="true">·</span>
-                        <span className={item.type === 'click' ? 'text-blue-700 font-medium' : 'text-emerald-700 font-medium'}>
+                        <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {item.recipient}
+                        </span>
+                        <span className="text-slate-400 dark:text-slate-600" aria-hidden="true">·</span>
+                        <span
+                          className={
+                            item.type === 'click'
+                              ? 'text-blue-700 dark:text-blue-400 font-medium'
+                              : 'text-emerald-700 dark:text-emerald-400 font-medium'
+                          }
+                        >
                           {item.type === 'click' ? 'Clicked link' : 'Opened email'}
                         </span>
                       </div>
-                      <p className="mt-0.5 text-xs text-slate-600 truncate">
+                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
                         {item.subject}
                         {item.linkLabel ? ` — ${item.linkLabel}` : ''}
                       </p>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
                         <span>{item.client}</span>
                         <span aria-hidden="true">·</span>
                         <span>{item.device}</span>
                         {item.isProxy && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-amber-700">Image proxy</span>
+                            <span className="text-amber-700 dark:text-amber-400">Image proxy</span>
                           </>
                         )}
                         {item.isTest && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-slate-600">Verification test</span>
+                            <span className="text-slate-600 dark:text-slate-400">Verification test</span>
                           </>
                         )}
                       </div>
                     </div>
-                    <span className="text-xs font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0 pt-0.5">
+                    <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 pt-0.5">
                       {formatRelativeTime(item.timestamp)}
                     </span>
                   </button>
@@ -285,15 +306,15 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
         </section>
 
         {/* Muse AI Endpoint Summary */}
-        <section className="lg:col-span-5 bg-white border border-slate-200 rounded-lg divide-y divide-slate-200">
+        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
           <div className="p-6">
-            <h2 className="text-base font-semibold text-slate-900">Muse AI connection bridge</h2>
-            <p className="mt-1 text-xs text-slate-600 leading-relaxed">
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">Muse AI connection bridge</h2>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
               Your active tracking server endpoint receives pixel requests and link redirects from external email clients.
             </p>
             <div className="mt-4">
-              <p className="text-xs font-medium text-slate-500">Active tracking base URL</p>
-              <p className="mt-1 font-mono text-xs text-slate-900 bg-slate-50 border border-slate-200 rounded-md px-3 py-2 break-all">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Active tracking base URL</p>
+              <p className="mt-1 font-mono text-xs text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-3 py-2 break-all">
                 {data.config.effectiveBaseUrl}
               </p>
             </div>
@@ -301,7 +322,7 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
               <button
                 type="button"
                 onClick={() => onNavigate('muse')}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
               >
                 Configure Muse AI API Connector
                 <ArrowRight className="w-3.5 h-3.5" />
@@ -310,19 +331,19 @@ export function OverviewView({ data, onNavigate, onSelectEmail }: OverviewViewPr
           </div>
 
           <div className="p-6 space-y-3">
-            <h3 className="text-sm font-semibold text-slate-900">Quick actions</h3>
+            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Quick actions</h3>
             <div className="space-y-2">
               <button
                 type="button"
                 onClick={() => onNavigate('create')}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 hover:bg-slate-50 border border-slate-200 rounded-md transition-colors cursor-pointer"
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-md transition-colors cursor-pointer"
               >
                 <span>Generate single or batch tracking pixels</span>
                 <ArrowRight className="w-4 h-4 text-slate-400 shrink-0" />
               </button>
               <a
                 href="/api/export.csv"
-                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 hover:bg-slate-50 border border-slate-200 rounded-md transition-colors"
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-sm text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 border border-slate-200 dark:border-slate-800 rounded-md transition-colors"
               >
                 <span>Export tracking ledger to CSV (Streak / Sheets)</span>
                 <ExternalLink className="w-4 h-4 text-slate-400 shrink-0" />

@@ -82,22 +82,22 @@ export function EmailDetailDrawer({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex justify-end bg-slate-900/30"
+      className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[1px]"
       role="dialog"
       aria-modal="true"
       aria-label="Tracked email details"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white h-full border-l border-slate-200 flex flex-col overflow-hidden"
+        className="w-full max-w-xl bg-white dark:bg-slate-900 h-full border-l border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
-        <div className="px-6 py-4 border-b border-slate-200 flex items-start justify-between gap-4">
+        <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
           <div className="min-w-0">
-            <h2 className="text-base font-semibold text-slate-900 truncate">{email.subject}</h2>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500">
-              <span className="font-medium text-slate-700">{email.recipient}</span>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate">{email.subject}</h2>
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
+              <span className="font-medium text-slate-700 dark:text-slate-300">{email.recipient}</span>
               <span aria-hidden="true">·</span>
               <span>{email.campaign}</span>
               <span aria-hidden="true">·</span>
@@ -108,7 +108,7 @@ export function EmailDetailDrawer({
             type="button"
             onClick={onClose}
             aria-label="Close detail panel"
-            className="p-1.5 text-slate-400 hover:text-slate-700 rounded-md hover:bg-slate-100 cursor-pointer"
+            className="p-1.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
             <X className="w-4 h-4" />
           </button>
@@ -116,34 +116,32 @@ export function EmailDetailDrawer({
 
         {/* Body */}
         <div className="flex-1 overflow-y-auto p-6 space-y-6">
-          {/* Metric Summary */}
-          <div className="grid grid-cols-3 divide-x divide-slate-200 border border-slate-200 rounded-md">
+          <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
             <div className="p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Total views</p>
-              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Total views</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                 {email.validOpenCount}
               </p>
             </div>
             <div className="p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Unique viewers</p>
-              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Unique viewers</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                 {email.uniqueViewerCount}
               </p>
             </div>
             <div className="p-3.5">
-              <p className="text-[11px] font-medium text-slate-500">Link clicks</p>
-              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900">
+              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Link clicks</p>
+              <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                 {email.totalClickCount}
               </p>
             </div>
           </div>
 
-          {/* Quick Actions */}
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
               onClick={() => handleCopy('prompt', email.musePrompt)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 rounded-md transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors cursor-pointer"
             >
               {copiedKey === 'prompt' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedKey === 'prompt' ? 'Copied Prompt' : 'Copy Muse AI Prompt'}
@@ -151,7 +149,7 @@ export function EmailDetailDrawer({
             <button
               type="button"
               onClick={() => handleCopy('html', email.pixelHtml)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
             >
               {copiedKey === 'html' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
               {copiedKey === 'html' ? 'Copied HTML' : 'Copy Pixel HTML'}
@@ -160,57 +158,58 @@ export function EmailDetailDrawer({
               type="button"
               disabled={testing}
               onClick={handleTest}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 bg-white border border-slate-300 hover:bg-slate-50 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
             >
               <Zap className="w-3.5 h-3.5" />
               {testing ? 'Firing...' : 'Test Pixel Open'}
             </button>
           </div>
 
-          {/* Pixel URL */}
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-slate-800">Tracking pixel URL</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Tracking pixel URL</p>
               <button
                 type="button"
                 onClick={() => handleCopy('url', email.pixelUrl)}
-                className="text-xs font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
+                className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
               >
                 {copiedKey === 'url' ? 'Copied' : 'Copy'}
               </button>
             </div>
-            <code className="block p-2.5 bg-slate-50 border border-slate-200 rounded-md text-[11px] font-mono text-slate-700 break-all">
+            <code className="block p-2.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-[11px] font-mono text-slate-700 dark:text-slate-300 break-all">
               {email.pixelUrl}
             </code>
           </div>
 
-          {/* Notes if present */}
           {email.notes && (
             <div className="space-y-1">
-              <p className="text-xs font-semibold text-slate-800">Notes</p>
-              <p className="text-xs text-slate-600 leading-relaxed">{email.notes}</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Notes</p>
+              <p className="text-xs text-slate-600 dark:text-slate-400 leading-relaxed">{email.notes}</p>
             </div>
           )}
 
-          {/* Tracked Links */}
           {email.computedLinks.length > 0 && (
             <div className="space-y-2">
-              <p className="text-xs font-semibold text-slate-800">Tracked links ({email.computedLinks.length})</p>
-              <div className="divide-y divide-slate-200 border border-slate-200 rounded-md">
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Tracked links ({email.computedLinks.length})
+              </p>
+              <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
                 {email.computedLinks.map((link) => (
                   <div key={link.id} className="p-3 flex items-center justify-between gap-3">
                     <div className="min-w-0">
-                      <p className="text-xs font-medium text-slate-900 truncate">{link.label}</p>
-                      <p className="text-[11px] font-mono text-slate-500 truncate">{link.trackedUrl}</p>
+                      <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">{link.label}</p>
+                      <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400 truncate">
+                        {link.trackedUrl}
+                      </p>
                     </div>
                     <div className="flex items-center gap-3 shrink-0">
-                      <span className="text-xs font-mono tabular-nums text-slate-700">
+                      <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-300">
                         {link.clickCount} {link.clickCount === 1 ? 'click' : 'clicks'}
                       </span>
                       <button
                         type="button"
                         onClick={() => handleCopy(link.id, link.trackedUrl)}
-                        className="text-xs font-medium text-blue-700 hover:text-blue-800 cursor-pointer"
+                        className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
                       >
                         {copiedKey === link.id ? 'Copied' : 'Copy'}
                       </button>
@@ -221,55 +220,54 @@ export function EmailDetailDrawer({
             </div>
           )}
 
-          {/* Event Timeline */}
           <div className="space-y-2">
-            <p className="text-xs font-semibold text-slate-800">
+            <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
               Event history ({timeline.length})
             </p>
             {timeline.length === 0 ? (
-              <p className="text-xs text-slate-500 py-4 border border-slate-200 rounded-md text-center">
+              <p className="text-xs text-slate-500 dark:text-slate-400 py-4 border border-slate-200 dark:border-slate-800 rounded-md text-center">
                 No opens or clicks recorded yet. Use &ldquo;Test Pixel Open&rdquo; above to verify live tracking.
               </p>
             ) : (
-              <ul className="divide-y divide-slate-200 border border-slate-200 rounded-md">
+              <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md">
                 {timeline.map((ev) => (
                   <li key={ev.id} className="p-3 flex items-start justify-between gap-3">
                     <div className="min-w-0">
                       <div className="flex items-center gap-1.5 text-xs">
                         {ev.kind === 'click' ? (
-                          <MousePointerClick className="w-3.5 h-3.5 text-blue-700 shrink-0" />
+                          <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
                         ) : (
-                          <Eye className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                          <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
                         )}
-                        <span className="font-medium text-slate-900">
+                        <span className="font-medium text-slate-900 dark:text-slate-100">
                           {ev.kind === 'click' ? `Clicked: ${ev.label}` : 'Opened email'}
                         </span>
                       </div>
-                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500">
+                      <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{ev.client}</span>
                         <span aria-hidden="true">·</span>
                         <span>{ev.device}</span>
                         {ev.isProxy && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-amber-700">Image proxy</span>
+                            <span className="text-amber-700 dark:text-amber-400">Image proxy</span>
                           </>
                         )}
                         {ev.isSelfPreview && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-slate-500">Filtered preview</span>
+                            <span className="text-slate-500 dark:text-slate-400">Filtered preview</span>
                           </>
                         )}
                         {ev.isTest && (
                           <>
                             <span aria-hidden="true">·</span>
-                            <span className="text-slate-600">Test event</span>
+                            <span className="text-slate-600 dark:text-slate-300">Test event</span>
                           </>
                         )}
                       </div>
                     </div>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500 whitespace-nowrap shrink-0">
+                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">
                       {formatExactTimestamp(ev.timestamp)}
                     </span>
                   </li>
@@ -280,13 +278,13 @@ export function EmailDetailDrawer({
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-3.5 border-t border-slate-200 bg-slate-50 flex items-center justify-between gap-4">
-          <span className="text-[11px] font-mono text-slate-500">
+        <div className="px-6 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 flex items-center justify-between gap-4">
+          <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
             Created {formatExactTimestamp(email.createdAt)}
           </span>
           {confirmDelete ? (
             <div className="flex items-center gap-2">
-              <span className="text-xs text-red-700 font-medium">Delete tracker?</span>
+              <span className="text-xs text-red-700 dark:text-red-400 font-medium">Delete tracker?</span>
               <button
                 type="button"
                 disabled={deleting}
@@ -298,7 +296,7 @@ export function EmailDetailDrawer({
               <button
                 type="button"
                 onClick={() => setConfirmDelete(false)}
-                className="px-2 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
+                className="px-2 py-1 text-xs text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
                 Cancel
               </button>
@@ -307,7 +305,7 @@ export function EmailDetailDrawer({
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className="inline-flex items-center gap-1 text-xs font-medium text-red-700 hover:text-red-800 cursor-pointer"
+              className="inline-flex items-center gap-1 text-xs font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
             >
               <Trash2 className="w-3.5 h-3.5" />
               Delete
