@@ -94,6 +94,7 @@ import { CreateTrackerView } from './components/CreateTrackerView';
 import { MuseConnectView } from './components/MuseConnectView';
 import { LinksAnalyticsView } from './components/LinksAnalyticsView';
 import { EmailDetailDrawer } from './components/EmailDetailDrawer';
+import { SidebarGlassVessel } from './components/SidebarGlassVessel';
 
 type NavTab = 'overview' | 'emails' | 'create' | 'muse' | 'links';
 
@@ -859,52 +860,61 @@ function WorkspaceApp() {
             </button>
           </div>
 
-          <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Primary workspace navigation">
-            {NAV_ITEMS.map((item) => {
-              const Icon = item.icon;
-              const active = activeTab === item.id;
-              const issueCount =
-                item.id === 'emails'
-                  ? dashboardData.metrics.bouncedEmails + dashboardData.metrics.rateLimitedEmails
-                  : 0;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => handleNavigate(item.id)}
-                  className={`relative w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active
-                      ? 'text-blue-700 dark:text-blue-400'
-                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="desktopSidebarActiveBg"
-                      transition={{ type: 'spring', stiffness: 440, damping: 34 }}
-                      className="absolute inset-0 bg-blue-50/90 dark:bg-blue-500/15 border border-blue-200/60 dark:border-blue-500/20 rounded-lg pointer-events-none"
-                    />
-                  )}
-                  <span className="relative z-10 inline-flex items-center gap-2.5">
-                    <Icon className="w-4 h-4 shrink-0" />
-                    {item.label}
-                  </span>
-                  {item.id === 'emails' && dashboardData.metrics.totalTracked > 0 && (
-                    <span className="relative z-10 inline-flex items-center gap-1.5 text-xs font-mono tabular-nums">
-                      {issueCount > 0 && (
-                        <span className="text-red-600 dark:text-red-400 font-semibold" title={`${issueCount} bounced`}>
-                          {issueCount}!
-                        </span>
-                      )}
-                      <span className="text-slate-400 dark:text-slate-500">
-                        {dashboardData.metrics.totalTracked}
-                      </span>
+          <div className="flex-1 overflow-y-auto">
+            <nav className="px-3 py-4 space-y-1" aria-label="Primary workspace navigation">
+              {NAV_ITEMS.map((item) => {
+                const Icon = item.icon;
+                const active = activeTab === item.id;
+                const issueCount =
+                  item.id === 'emails'
+                    ? dashboardData.metrics.bouncedEmails + dashboardData.metrics.rateLimitedEmails
+                    : 0;
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => handleNavigate(item.id)}
+                    className={`relative w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'text-blue-700 dark:text-blue-400'
+                        : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="desktopSidebarActiveBg"
+                        transition={{ type: 'spring', stiffness: 440, damping: 34 }}
+                        className="absolute inset-0 bg-blue-50/90 dark:bg-blue-500/15 border border-blue-200/60 dark:border-blue-500/20 rounded-lg pointer-events-none"
+                      />
+                    )}
+                    <span className="relative z-10 inline-flex items-center gap-2.5">
+                      <Icon className="w-4 h-4 shrink-0" />
+                      {item.label}
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                    {item.id === 'emails' && dashboardData.metrics.totalTracked > 0 && (
+                      <span className="relative z-10 inline-flex items-center gap-1.5 text-xs font-mono tabular-nums">
+                        {issueCount > 0 && (
+                          <span className="text-red-600 dark:text-red-400 font-semibold" title={`${issueCount} bounced`}>
+                            {issueCount}!
+                          </span>
+                        )}
+                        <span className="text-slate-400 dark:text-slate-500">
+                          {dashboardData.metrics.totalTracked}
+                        </span>
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <SidebarGlassVessel
+              totalTracked={dashboardData.metrics.totalTracked}
+              openedEmails={dashboardData.metrics.openedEmails}
+              totalViews={dashboardData.metrics.totalViews}
+              onInspectEmails={() => handleNavigate('emails')}
+            />
+          </div>
 
           {SidebarPreferences}
         </aside>
@@ -941,27 +951,36 @@ function WorkspaceApp() {
                     <X className="w-4 h-4" />
                   </button>
                 </div>
-                <nav className="flex-1 px-3 py-4 space-y-1">
-                  {NAV_ITEMS.map((item) => {
-                    const Icon = item.icon;
-                    const active = activeTab === item.id;
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => handleNavigate(item.id)}
-                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg whitespace-nowrap cursor-pointer ${
-                          active
-                            ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
-                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-                        }`}
-                      >
-                        <Icon className="w-4 h-4 shrink-0" />
-                        {item.label}
-                      </button>
-                    );
-                  })}
-                </nav>
+                <div className="flex-1 overflow-y-auto">
+                  <nav className="px-3 py-4 space-y-1">
+                    {NAV_ITEMS.map((item) => {
+                      const Icon = item.icon;
+                      const active = activeTab === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          onClick={() => handleNavigate(item.id)}
+                          className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                            active
+                              ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
+                              : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                          }`}
+                        >
+                          <Icon className="w-4 h-4 shrink-0" />
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </nav>
+
+                  <SidebarGlassVessel
+                    totalTracked={dashboardData.metrics.totalTracked}
+                    openedEmails={dashboardData.metrics.openedEmails}
+                    totalViews={dashboardData.metrics.totalViews}
+                    onInspectEmails={() => handleNavigate('emails')}
+                  />
+                </div>
                 {SidebarPreferences}
               </motion.aside>
             </motion.div>

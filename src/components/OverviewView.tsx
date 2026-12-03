@@ -1,4 +1,3 @@
-import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertOctagon,
@@ -18,6 +17,7 @@ import {
 } from 'lucide-react';
 import type { DashboardPayload, GmailQuotaStatus } from '../types';
 import { formatRelativeTime } from '../lib/format';
+import { DailyWaveChart } from './DailyWaveChart';
 
 interface OverviewViewProps {
   data: DashboardPayload;
@@ -56,14 +56,6 @@ export function OverviewView({
   onExportCsv,
 }: OverviewViewProps) {
   const { metrics, dailySeries, recentActivity } = data;
-  const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-
-  const maxDayValue = useMemo(
-    () => Math.max(4, ...dailySeries.map((d) => Math.max(d.opens, d.clicks))),
-    [dailySeries]
-  );
-
-  const activeDay = hoveredIndex !== null ? dailySeries[hoveredIndex] : null;
   const usingSharedHost = isSharedVercelHost(data.config.effectiveBaseUrl);
   const totalFailed = metrics.bouncedEmails + metrics.rateLimitedEmails;
 
@@ -235,102 +227,8 @@ export function OverviewView({
         </motion.section>
       )}
 
-      {/* 14-Day Engagement Chart */}
-      <motion.section
-        initial={{ opacity: 0, y: 10 }}
-        animate={{ opacity: 1, y: 0 }}
-        transition={{ duration: 0.28, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-        className="surface-card rounded-xl p-5 sm:p-6"
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900 dark:text-white">14-day engagement</h2>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Daily pixel opens and tracked link clicks across all campaigns
-            </p>
-          </div>
-          <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300">
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 bg-blue-700 dark:bg-blue-500 rounded-[2px] inline-block" aria-hidden="true" />
-              Opens
-            </span>
-            <span className="inline-flex items-center gap-1.5">
-              <span className="w-2.5 h-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-[2px] inline-block" aria-hidden="true" />
-              Clicks
-            </span>
-            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-700 pl-3 min-w-[178px] text-right">
-              {activeDay
-                ? `${activeDay.label}: ${activeDay.opens} opens · ${activeDay.clicks} clicks`
-                : `Peak: ${maxDayValue} events/day`}
-            </span>
-          </div>
-        </div>
-
-        <div className="mt-5 relative">
-          <div
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-x-0 top-2 bottom-6 flex flex-col justify-between"
-          >
-            <div className="border-t border-dashed border-slate-200/80 dark:border-slate-800" />
-            <div className="border-t border-dashed border-slate-200/80 dark:border-slate-800" />
-            <div className="border-t border-slate-200 dark:border-slate-800" />
-          </div>
-
-          <div className="relative grid grid-cols-14 gap-1.5 sm:gap-2 items-end h-40 pt-2">
-            {dailySeries.map((day, idx) => {
-              const openHeight = Math.round((day.opens / maxDayValue) * 100);
-              const clickHeight = Math.round((day.clicks / maxDayValue) * 100);
-              const isHovered = hoveredIndex === idx;
-              return (
-                <div
-                  key={day.date}
-                  onMouseEnter={() => setHoveredIndex(idx)}
-                  onMouseLeave={() => setHoveredIndex(null)}
-                  className={`flex flex-col items-center h-full justify-end rounded-md px-0.5 transition-colors duration-150 ${
-                    isHovered ? 'bg-slate-100/80 dark:bg-slate-800/60' : ''
-                  }`}
-                >
-                  <div className="w-full flex items-end justify-center gap-1 h-28">
-                    <motion.div
-                      initial={{ scaleY: 0 }}
-                      animate={{ scaleY: 1 }}
-                      transition={{
-                        duration: 0.36,
-                        delay: idx * 0.016,
-                        ease: [0.16, 1, 0.3, 1],
-                      }}
-                      title={`${day.label}: ${day.opens} opens`}
-                      className="w-2.5 bg-blue-700 dark:bg-blue-500 rounded-t-[3px] origin-bottom"
-                      style={{
-                        height: day.opens > 0 ? `${Math.max(8, openHeight)}%` : '2px',
-                        opacity: day.opens > 0 ? 1 : 0.18,
-                      }}
-                    />
-                    <motion.div
-                      initial={{ scaleY: 0 }}
-                      animate={{ scaleY: 1 }}
-                      transition={{
-                        duration: 0.36,
-                        delay: idx * 0.016 + 0.03,
-                        ease: [0.16, 1, 0.3, 1],
-                      }}
-                      title={`${day.label}: ${day.clicks} clicks`}
-                      className="w-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-t-[3px] origin-bottom"
-                      style={{
-                        height: day.clicks > 0 ? `${Math.max(8, clickHeight)}%` : '2px',
-                        opacity: day.clicks > 0 ? 1 : 0.18,
-                      }}
-                    />
-                  </div>
-                  <span className="mt-2 text-[10px] sm:text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                    {idx % 2 === 0 || idx === dailySeries.length - 1 ? day.label.replace(' ', '\u00A0') : ''}
-                  </span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      </motion.section>
+      {/* 14-Day Flowing Liquid Wave Chart */}
+      <DailyWaveChart dailySeries={dailySeries} />
 
       {/* Bottom 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

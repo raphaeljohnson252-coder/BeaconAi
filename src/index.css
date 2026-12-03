@@ -74,6 +74,64 @@ html.dark * {
   scrollbar-color: rgba(71, 85, 105, 0.6) transparent;
 }
 
+/* GPU-composited liquid wave & rising bubble motion for SidebarGlassVessel */
+@keyframes vesselWaveSlide {
+  0% {
+    transform: translate3d(0, 0, 0);
+  }
+  100% {
+    transform: translate3d(140px, 0, 0);
+  }
+}
+
+@keyframes vesselWaveSlideReverse {
+  0% {
+    transform: translate3d(140px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes vesselBubbleRise {
+  0% {
+    transform: translate3d(0, 18px, 0) scale(0.75);
+    opacity: 0;
+  }
+  25% {
+    opacity: 0.72;
+  }
+  80% {
+    opacity: 0.45;
+  }
+  100% {
+    transform: translate3d(2px, -26px, 0) scale(1.08);
+    opacity: 0;
+  }
+}
+
+.vessel-wave-front {
+  animation: vesselWaveSlide 3.8s linear infinite;
+  will-change: transform;
+}
+
+.vessel-wave-back {
+  animation: vesselWaveSlideReverse 5.6s linear infinite;
+  will-change: transform;
+}
+
+.vessel-bubble-1 {
+  animation: vesselBubbleRise 4.2s ease-in-out infinite;
+}
+
+.vessel-bubble-2 {
+  animation: vesselBubbleRise 5.4s ease-in-out 1.4s infinite;
+}
+
+.vessel-bubble-3 {
+  animation: vesselBubbleRise 4.8s ease-in-out 2.6s infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
