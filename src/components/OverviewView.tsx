@@ -23,6 +23,7 @@ interface OverviewViewProps {
   data: DashboardPayload;
   gmailConnected: boolean;
   gmailQuota: GmailQuotaStatus | null;
+  gmailSyncError?: string | null;
   syncingReplies: boolean;
   onConnectGmail: () => Promise<void>;
   onSyncReplies: () => Promise<void>;
@@ -45,6 +46,7 @@ export function OverviewView({
   data,
   gmailConnected,
   gmailQuota,
+  gmailSyncError,
   syncingReplies,
   onConnectGmail,
   onSyncReplies,
@@ -489,6 +491,11 @@ export function OverviewView({
 
             {gmailConnected && gmailQuota ? (
               <div className="space-y-3">
+                {gmailSyncError && (
+                  <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-md px-2.5 py-1.5 leading-relaxed">
+                    {gmailSyncError}
+                  </p>
+                )}
                 <div className="space-y-1.5">
                   <div className="flex items-baseline justify-between text-xs">
                     <span className="text-slate-600 dark:text-slate-400">
@@ -547,8 +554,37 @@ export function OverviewView({
                   </div>
                 </div>
               </div>
+            ) : gmailConnected ? (
+              <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5">
+                {gmailSyncError ? (
+                  <>
+                    <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
+                      {gmailSyncError}
+                    </p>
+                    <button
+                      type="button"
+                      disabled={syncingReplies}
+                      onClick={() => void onSyncReplies()}
+                      className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-md whitespace-nowrap cursor-pointer"
+                    >
+                      <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin' : ''}`} />
+                      {syncingReplies ? 'Syncing...' : 'Retry Sync'}
+                    </button>
+                  </>
+                ) : (
+                  <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">
+                    <RefreshCw className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 animate-spin shrink-0" />
+                    <span>Gmail connected — checking sent emails, bounces, and 24-hour quota...</span>
+                  </div>
+                )}
+              </div>
             ) : (
               <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5">
+                {gmailSyncError && (
+                  <p className="text-xs text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-md px-2.5 py-2 leading-relaxed">
+                    {gmailSyncError}
+                  </p>
+                )}
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
                   Connect Gmail to verify whether every tracked email actually sent, catch 5.7.1 bounces automatically,
                   and monitor your 24-hour Gmail sending limit in real time.

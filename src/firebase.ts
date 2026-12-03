@@ -15,7 +15,16 @@ for (const scope of GMAIL_SCOPES) {
   googleProvider.addScope(scope);
 }
 
-// In-memory Gmail OAuth access token cache (never persisted to localStorage/sessionStorage)
+// Session-scoped Gmail OAuth access token cache (survives tab reload, cleared on sign-out or tab close)
+const GMAIL_TOKEN_STORAGE_KEY = 'beaconmail-gmail-session';
+const GMAIL_TOKEN_TTL_MS = 50 * 60 * 1000;
+
+interface StoredGmailSession {
+  uid: string;
+  token: string;
+  expiresAt: number;
+}
+
 let cachedGmailAccessToken: string | null = null;
 const tokenListeners = new Set<(token: string | null) => void>();
 
@@ -25,11 +34,74 @@ function notifyTokenListeners(token: string | null) {
   }
 }
 
+function readStoredGmailSession(): StoredGmailSession | null {
+  try {
+    const raw = sessionStorage.getItem(GMAIL_TOKEN_STORAGE_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<StoredGmailSession>;
+    if (
+      typeof parsed.uid === 'string' &&
+      typeof parsed.token === 'string' &&
+      parsed.token.length > 0 &&
+      typeof parsed.expiresAt === 'number' &&
+      Date.now() < parsed.expiresAt
+    ) {
+      return { uid: parsed.uid, token: parsed.token, expiresAt: parsed.expiresAt };
+    }
+    sessionStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredGmailSession(uid: string, token: string): void {
+  try {
+    const payload: StoredGmailSession = {
+      uid,
+      token,
+      expiresAt: Date.now() + GMAIL_TOKEN_TTL_MS,
+    };
+    sessionStorage.setItem(GMAIL_TOKEN_STORAGE_KEY, JSON.stringify(payload));
+  } catch {
+    // Ignore storage errors (e.g. private browsing restrictions)
+  }
+}
+
+function removeStoredGmailSession(): void {
+  try {
+    sessionStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function getGmailAccessToken(): string | null {
   return cachedGmailAccessToken;
 }
 
+export function restoreGmailAccessTokenForUser(uid: string): string | null {
+  if (cachedGmailAccessToken) {
+    const stored = readStoredGmailSession();
+    if (!stored || stored.uid === uid) {
+      return cachedGmailAccessToken;
+    }
+  }
+  const stored = readStoredGmailSession();
+  if (stored && stored.uid === uid) {
+    cachedGmailAccessToken = stored.token;
+    notifyTokenListeners(stored.token);
+    return stored.token;
+  }
+  if (cachedGmailAccessToken !== null) {
+    cachedGmailAccessToken = null;
+    notifyTokenListeners(null);
+  }
+  return null;
+}
+
 export function clearGmailAccessToken(): void {
+  removeStoredGmailSession();
   if (cachedGmailAccessToken !== null) {
     cachedGmailAccessToken = null;
     notifyTokenListeners(null);
@@ -65,6 +137,7 @@ export async function signInWithGoogleAndGmail(
   const accessToken = credential?.accessToken || null;
   if (accessToken) {
     cachedGmailAccessToken = accessToken;
+    writeStoredGmailSession(result.user.uid, accessToken);
     notifyTokenListeners(accessToken);
   }
   return { user: result.user, accessToken };

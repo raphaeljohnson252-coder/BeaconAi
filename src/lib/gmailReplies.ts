@@ -263,10 +263,55 @@ async function gmailFetch<T>(accessToken: string, path: string): Promise<T> {
   if (res.status === 401) {
     throw new GmailTokenExpiredError();
   }
-  if (res.status === 403) {
-    throw new GmailTokenExpiredError(
-      'Gmail read permission was not granted. Click "Connect Gmail" and allow Gmail read access.'
-    );
+  if (res.status === 403 || res.status === 429) {
+    let reason = '';
+    let apiMessage = '';
+    try {
+      const errBody = (await res.json()) as {
+        error?: { message?: string; errors?: Array<{ reason?: string }> };
+      };
+      reason = (errBody?.error?.errors?.[0]?.reason || '').toLowerCase();
+      apiMessage = errBody?.error?.message || '';
+    } catch {
+      // Ignore non-JSON error body
+    }
+    const lowerMsg = apiMessage.toLowerCase();
+
+    // Missing scope / user unchecked Gmail permission box -> need fresh consent
+    if (
+      reason === 'insufficientpermissions' ||
+      lowerMsg.includes('insufficient authentication scopes') ||
+      lowerMsg.includes('access_token_scope_insufficient') ||
+      lowerMsg.includes('insufficient permission')
+    ) {
+      throw new GmailTokenExpiredError(
+        'Gmail read permission was not granted during sign-in. Click "Connect Gmail" and check the box to allow viewing your email messages.'
+      );
+    }
+
+    // Gmail API disabled in GCP project -> do NOT clear token silently; show actionable message
+    if (
+      reason === 'accessnotconfigured' ||
+      lowerMsg.includes('has not been used in project') ||
+      lowerMsg.includes('is disabled')
+    ) {
+      throw new Error(
+        'The Gmail API is not enabled in your Google Cloud project yet. Enable "Gmail API" in Google Cloud Console and click Sync Gmail.'
+      );
+    }
+
+    // Rate limited -> keep Gmail connected; retry on next poll
+    if (
+      res.status === 429 ||
+      reason === 'ratelimitexceeded' ||
+      reason === 'userratelimitexceeded' ||
+      reason === 'dailylimitexceeded' ||
+      lowerMsg.includes('rate limit')
+    ) {
+      throw new Error('Gmail API rate limit reached momentarily. Will automatically retry in 30 seconds.');
+    }
+
+    throw new Error(apiMessage || `Gmail API access error (${res.status}).`);
   }
   if (!res.ok) {
     throw new Error(`Gmail API request failed (${res.status}).`);
@@ -290,27 +335,31 @@ export async function syncGmailDeliveryAndReplies(
   const isFreeGmail = myEmailLower.endsWith('@gmail.com') || myEmailLower.endsWith('@googlemail.com');
   const dailyLimit = isFreeGmail ? 500 : 2000;
 
-  // Run the 4 lightweight list queries in parallel
+  const nowSec = Math.floor(Date.now() / 1000);
+  const after24hSec = nowSec - 24 * 60 * 60;
+  const after1hSec = nowSec - 60 * 60;
+
+  // Run the 5 lightweight list queries in parallel using official Gmail search syntax
   const [incomingList, sentRecentList, bounceList, sent24hList, sent1hList] = await Promise.all([
     gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
       accessToken,
-      `messages?maxResults=60&q=${encodeURIComponent('-from:me -from:mailer-daemon -from:postmaster newer_than:60d')}`
+      `messages?maxResults=45&q=${encodeURIComponent('-from:me -from:mailer-daemon -from:postmaster newer_than:60d')}`
     ),
     gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
       accessToken,
-      `messages?maxResults=120&q=${encodeURIComponent('in:sent newer_than:60d')}`
+      `messages?maxResults=90&q=${encodeURIComponent('in:sent newer_than:60d')}`
     ),
     gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
       accessToken,
-      `messages?maxResults=50&q=${encodeURIComponent('(from:mailer-daemon OR from:postmaster OR subject:"Delivery Status Notification" OR subject:"Undeliverable") newer_than:60d')}`
+      `messages?maxResults=40&q=${encodeURIComponent('(from:mailer-daemon OR from:postmaster OR subject:"Delivery Status Notification" OR subject:"Undeliverable") newer_than:60d')}`
     ),
     gmailFetch<{ messages?: Array<{ id: string }>; resultSizeEstimate?: number }>(
       accessToken,
-      `messages?maxResults=500&q=${encodeURIComponent('in:sent newer_than:1d')}`
+      `messages?maxResults=500&q=${encodeURIComponent(`in:sent after:${after24hSec}`)}`
     ),
     gmailFetch<{ messages?: Array<{ id: string }> }>(
       accessToken,
-      `messages?maxResults=200&q=${encodeURIComponent('in:sent newer_than:1h')}`
+      `messages?maxResults=200&q=${encodeURIComponent(`in:sent after:${after1hSec}`)}`
     ),
   ]);
 
@@ -318,10 +367,10 @@ export async function syncGmailDeliveryAndReplies(
   const sentIds = (sentRecentList.messages || []).map((m) => m.id);
   const bounceIds = (bounceList.messages || []).map((m) => m.id);
 
-  // 1. Hydrate uncached incoming replies metadata
+  // 1. Hydrate uncached incoming replies metadata (gentle concurrency of 6 to avoid Gmail 429s)
   const uncachedIncoming = incomingIds.filter((id) => !incomingMetaCache.has(id));
-  for (let i = 0; i < uncachedIncoming.length; i += 10) {
-    const batch = uncachedIncoming.slice(i, i + 10);
+  for (let i = 0; i < uncachedIncoming.length; i += 6) {
+    const batch = uncachedIncoming.slice(i, i + 6);
     await Promise.all(
       batch.map(async (id) => {
         try {
@@ -363,8 +412,8 @@ export async function syncGmailDeliveryAndReplies(
 
   // 2. Hydrate uncached Sent messages metadata (To + Subject + Date)
   const uncachedSent = sentIds.filter((id) => !sentMetaCache.has(id));
-  for (let i = 0; i < uncachedSent.length; i += 12) {
-    const batch = uncachedSent.slice(i, i + 12);
+  for (let i = 0; i < uncachedSent.length; i += 6) {
+    const batch = uncachedSent.slice(i, i + 6);
     await Promise.all(
       batch.map(async (id) => {
         try {
@@ -403,8 +452,8 @@ export async function syncGmailDeliveryAndReplies(
 
   // 3. Hydrate uncached Bounce / Delivery Status Notification messages (full body for SMTP codes)
   const uncachedBounces = bounceIds.filter((id) => !bounceMetaCache.has(id));
-  for (let i = 0; i < uncachedBounces.length; i += 8) {
-    const batch = uncachedBounces.slice(i, i + 8);
+  for (let i = 0; i < uncachedBounces.length; i += 5) {
+    const batch = uncachedBounces.slice(i, i + 5);
     await Promise.all(
       batch.map(async (id) => {
         try {

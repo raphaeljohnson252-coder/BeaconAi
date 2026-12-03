@@ -35,6 +35,7 @@ import {
   getGmailAccessToken,
   handleFirestoreError,
   OperationType,
+  restoreGmailAccessTokenForUser,
   signInWithGoogleAndGmail,
   subscribeGmailAccessToken,
 } from './firebase';
@@ -151,6 +152,7 @@ function WorkspaceApp() {
   const [repliesByEmailId, setRepliesByEmailId] = useState<Record<string, EmailReply[]>>({});
   const [deliveryByEmailId, setDeliveryByEmailId] = useState<Record<string, EmailDeliveryRecord>>({});
   const [gmailQuota, setGmailQuota] = useState<GmailQuotaStatus | null>(null);
+  const [gmailSyncError, setGmailSyncError] = useState<string | null>(null);
   const [syncingReplies, setSyncingReplies] = useState(false);
   const [connectingGmail, setConnectingGmail] = useState(false);
   const [gmailAccessHelpOpen, setGmailAccessHelpOpen] = useState(false);
@@ -269,7 +271,10 @@ function WorkspaceApp() {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
-      if (!nextUser) {
+      if (nextUser) {
+        const restored = restoreGmailAccessTokenForUser(nextUser.uid);
+        setGmailToken(restored);
+      } else {
         setProfile(null);
         setUserEmails([]);
         setMuseEmails([]);
@@ -278,6 +283,7 @@ function WorkspaceApp() {
         setRepliesByEmailId({});
         setDeliveryByEmailId({});
         setGmailQuota(null);
+        setGmailSyncError(null);
         setSelectedEmailId(null);
         setMuteUntil(0);
         clearGmailAccessToken();
@@ -522,9 +528,13 @@ function WorkspaceApp() {
         return prevKey === nextKey ? prev : result.deliveryByEmailId;
       });
       setGmailQuota(result.quota);
+      setGmailSyncError(null);
     } catch (err) {
       if (err instanceof GmailTokenExpiredError) {
         clearGmailAccessToken();
+        setGmailSyncError(err.message);
+      } else {
+        setGmailSyncError(err instanceof Error ? err.message : 'Unable to sync Gmail right now.');
       }
     } finally {
       setSyncingReplies(false);
@@ -544,9 +554,11 @@ function WorkspaceApp() {
   const handleConnectGmail = useCallback(async () => {
     setConnectingGmail(true);
     setRuntimeError(null);
+    setGmailSyncError(null);
     try {
       const { accessToken } = await signInWithGoogleAndGmail(true);
       if (accessToken) {
+        setGmailToken(accessToken);
         setGmailAccessHelpOpen(false);
       } else {
         setGmailAccessHelpOpen(true);
@@ -985,11 +997,11 @@ function WorkspaceApp() {
                   type="button"
                   disabled={syncingReplies}
                   onClick={() => void syncRepliesNow()}
-                  title="Sync Gmail delivery status, bounces, sending limits, and replies"
-                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                  title="Gmail connected — click to sync delivery, bounces, limits, and replies now"
+                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-500/10 border border-emerald-200/80 dark:border-emerald-700/50 hover:bg-emerald-100/70 dark:hover:bg-emerald-500/20 disabled:opacity-60 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
-                  <span className="hidden sm:inline">{syncingReplies ? 'Syncing Gmail...' : 'Sync Gmail'}</span>
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
+                  <span className="hidden sm:inline">{syncingReplies ? 'Syncing Gmail...' : 'Gmail Connected'}</span>
                 </button>
               ) : (
                 <button
@@ -1058,6 +1070,23 @@ function WorkspaceApp() {
               className="mb-6 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 rounded-md px-4 py-3 text-xs font-medium text-red-800 dark:text-red-300"
             >
               {runtimeError}
+            </div>
+          )}
+
+          {gmailSyncError && activeTab !== 'overview' && (
+            <div
+              role="alert"
+              className="mb-6 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/70 rounded-lg px-4 py-3 flex items-center justify-between gap-3 text-xs text-amber-900 dark:text-amber-200"
+            >
+              <span>{gmailSyncError}</span>
+              <button
+                type="button"
+                onClick={() => setGmailSyncError(null)}
+                aria-label="Dismiss Gmail notice"
+                className="p-1 text-amber-700 dark:text-amber-300 hover:text-amber-950 dark:hover:text-white cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
             </div>
           )}
 
@@ -1168,6 +1197,7 @@ function WorkspaceApp() {
                       data={dashboardData}
                       gmailConnected={Boolean(gmailToken)}
                       gmailQuota={gmailQuota}
+                      gmailSyncError={gmailSyncError}
                       syncingReplies={syncingReplies}
                       onConnectGmail={handleConnectGmail}
                       onSyncReplies={syncRepliesNow}
