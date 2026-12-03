@@ -15,9 +15,10 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import type { DashboardPayload, GmailQuotaStatus } from '../types';
+import type { DashboardPayload, GmailQuotaStatus, WorkShift } from '../types';
 import { formatRelativeTime } from '../lib/format';
 import { DailyWaveChart } from './DailyWaveChart';
+import { ShiftAnalyticsCard } from './ShiftAnalyticsCard';
 
 interface OverviewViewProps {
   data: DashboardPayload;
@@ -29,6 +30,7 @@ interface OverviewViewProps {
   onSyncReplies: () => Promise<void>;
   onOpenSelfViewBlocker: () => void;
   onNavigate: (tab: 'overview' | 'emails' | 'create' | 'muse' | 'links') => void;
+  onInspectShift: (shift: WorkShift) => void;
   onSelectEmail: (emailId: string) => void;
   onExportCsv: () => void;
 }
@@ -52,6 +54,7 @@ export function OverviewView({
   onSyncReplies,
   onOpenSelfViewBlocker,
   onNavigate,
+  onInspectShift,
   onSelectEmail,
   onExportCsv,
 }: OverviewViewProps) {
@@ -229,6 +232,13 @@ export function OverviewView({
 
       {/* 14-Day Flowing Liquid Wave Chart */}
       <DailyWaveChart dailySeries={dailySeries} />
+
+      {/* Lagos Day Shift (3-6 PM) vs. Night Shift (11 PM-2 AM) Breakdown */}
+      <ShiftAnalyticsCard
+        shiftTotals={data.shiftTotals}
+        dailyShiftBreakdown={data.dailyShiftBreakdown}
+        onInspectShift={onInspectShift}
+      />
 
       {/* Bottom 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">

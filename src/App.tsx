@@ -46,6 +46,7 @@ import type {
   EmailDeliveryRecord,
   EmailReply,
   GmailQuotaStatus,
+  WorkShift,
 } from './types';
 import {
   fetchServerInfo,
@@ -95,6 +96,8 @@ import { MuseConnectView } from './components/MuseConnectView';
 import { LinksAnalyticsView } from './components/LinksAnalyticsView';
 import { EmailDetailDrawer } from './components/EmailDetailDrawer';
 import { SidebarGlassVessel } from './components/SidebarGlassVessel';
+import { PWAInstallButton } from './components/PWAInstallButton';
+import { OfflineIndicator } from './components/OfflineIndicator';
 
 type NavTab = 'overview' | 'emails' | 'create' | 'muse' | 'links';
 
@@ -140,6 +143,7 @@ function WorkspaceApp() {
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
+  const [shiftFilter, setShiftFilter] = useState<'all' | WorkShift>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(getInitialSoundEnabled);
@@ -765,6 +769,7 @@ function WorkspaceApp() {
 
   const SidebarPreferences = (
     <div className="px-3.5 py-3.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+      <PWAInstallButton variant="sidebar" />
       {/* Compact side-by-side utility toggles */}
       <div className="grid grid-cols-2 gap-1.5">
         <button
@@ -1010,7 +1015,8 @@ function WorkspaceApp() {
               </nav>
             </div>
 
-            <div className="flex items-center gap-2.5 shrink-0">
+            <div className="flex items-center gap-2 shrink-0">
+              <PWAInstallButton variant="header" />
               {gmailToken ? (
                 <button
                   type="button"
@@ -1030,21 +1036,23 @@ function WorkspaceApp() {
                   className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50/80 dark:bg-blue-500/15 border border-blue-200/80 dark:border-blue-700/60 hover:bg-blue-100/80 dark:hover:bg-blue-500/25 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5" />
-                  {connectingGmail ? 'Connecting...' : 'Connect Gmail'}
+                  <span className="hidden sm:inline">{connectingGmail ? 'Connecting...' : 'Connect Gmail'}</span>
+                  <span className="sm:hidden">{connectingGmail ? '...' : 'Gmail'}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={() => handleNavigate('create')}
-                className="btn-press inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
-                New Tracker
+                <span className="hidden sm:inline">New Tracker</span>
+                <span className="sm:hidden">New</span>
               </button>
             </div>
           </header>
 
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
             {/* Live Gmail Sending-Limit Warning Banner */}
             <AnimatePresence>
               {gmailQuota?.limitWarningActive && (
@@ -1222,6 +1230,10 @@ function WorkspaceApp() {
                       onSyncReplies={syncRepliesNow}
                       onOpenSelfViewBlocker={() => setBlockerModalOpen(true)}
                       onNavigate={handleNavigate}
+                      onInspectShift={(shift) => {
+                        setShiftFilter(shift);
+                        handleNavigate('emails');
+                      }}
                       onSelectEmail={(id) => setSelectedEmailId(id)}
                       onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
                     />
@@ -1231,11 +1243,13 @@ function WorkspaceApp() {
                       emails={dashboardData.emails}
                       campaigns={dashboardData.campaigns}
                       gmailConnected={Boolean(gmailToken)}
+                      shiftFilter={shiftFilter}
+                      onShiftFilterChange={setShiftFilter}
                       onConnectGmail={handleConnectGmail}
                       onSelectEmail={(id) => setSelectedEmailId(id)}
                       onNavigateCreate={() => handleNavigate('create')}
                       onTestOpen={handleTestOpen}
-                      onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
+                      onExportCsv={(list) => downloadEmailsCsv(list)}
                     />
                   )}
                   {activeTab === 'create' && (
@@ -1444,6 +1458,65 @@ function WorkspaceApp() {
             }
           }}
         />
+
+        {/* Mobile Thumb-Friendly Bottom Tab Bar */}
+        <nav
+          aria-label="Mobile bottom navigation"
+          className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0F1624]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800/90 pb-[env(safe-area-inset-bottom)]"
+        >
+          <div className="grid grid-cols-5 h-15">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              const shortLabel =
+                item.id === 'overview'
+                  ? 'Home'
+                  : item.id === 'emails'
+                    ? 'Emails'
+                    : item.id === 'create'
+                      ? 'New'
+                      : item.id === 'muse'
+                        ? 'Muse AI'
+                        : 'Links';
+              const issueCount =
+                item.id === 'emails'
+                  ? dashboardData.metrics.bouncedEmails + dashboardData.metrics.rateLimitedEmails
+                  : 0;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  className={`relative flex flex-col items-center justify-center gap-0.5 min-h-[44px] text-[10px] font-medium transition-colors cursor-pointer ${
+                    active
+                      ? 'text-blue-700 dark:text-blue-400'
+                      : 'text-slate-500 dark:text-slate-400 active:text-slate-900 dark:active:text-white'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="mobileBottomNavBar"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute top-0 inset-x-3 h-0.5 bg-blue-700 dark:bg-blue-400 rounded-b-full"
+                    />
+                  )}
+                  <span className="relative">
+                    <Icon className="w-4.5 h-4.5" />
+                    {issueCount > 0 && (
+                      <span className="absolute -top-1 -right-2 text-[9px] font-mono font-bold text-red-600 dark:text-red-400">
+                        !
+                      </span>
+                    )}
+                  </span>
+                  <span className="whitespace-nowrap">{shortLabel}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+
+        {/* Offline Connectivity Indicator */}
+        <OfflineIndicator />
 
         {/* Email Inspection Drawer */}
         <EmailDetailDrawer

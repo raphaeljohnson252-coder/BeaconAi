@@ -17,18 +17,21 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { TrackedEmailComputed } from '../types';
+import type { TrackedEmailComputed, WorkShift } from '../types';
 import { copyToClipboard, formatRelativeTime, formatSourceLabel } from '../lib/format';
+import { formatShiftShortName } from '../lib/shifts';
 
 interface TrackedEmailsViewProps {
   emails: TrackedEmailComputed[];
   campaigns: string[];
   gmailConnected: boolean;
+  shiftFilter: 'all' | WorkShift;
+  onShiftFilterChange: (shift: 'all' | WorkShift) => void;
   onConnectGmail: () => Promise<void>;
   onSelectEmail: (emailId: string) => void;
   onNavigateCreate: () => void;
   onTestOpen: (token: string) => Promise<void>;
-  onExportCsv: () => void;
+  onExportCsv: (emailsToExport: TrackedEmailComputed[]) => void;
 }
 
 type StatusFilter = 'all' | 'opened' | 'replied' | 'bounced' | 'not_sent' | 'unopened';
@@ -39,6 +42,8 @@ export function TrackedEmailsView({
   emails,
   campaigns,
   gmailConnected,
+  shiftFilter,
+  onShiftFilterChange,
   onConnectGmail,
   onSelectEmail,
   onNavigateCreate,
@@ -54,12 +59,13 @@ export function TrackedEmailsView({
 
   useEffect(() => {
     setPage(1);
-  }, [search, statusFilter, campaignFilter]);
+  }, [search, statusFilter, campaignFilter, shiftFilter]);
 
   const statusCounts = useMemo(() => {
     const counts = { all: 0, opened: 0, replied: 0, bounced: 0, not_sent: 0, unopened: 0 };
     for (const email of emails) {
       if (campaignFilter !== 'all' && email.campaign !== campaignFilter) continue;
+      if (shiftFilter !== 'all' && email.shift !== shiftFilter) continue;
       counts.all += 1;
       if (email.delivery.status === 'bounced' || email.delivery.status === 'rate_limited') {
         counts.bounced += 1;
@@ -78,11 +84,12 @@ export function TrackedEmailsView({
       }
     }
     return counts;
-  }, [emails, campaignFilter]);
+  }, [emails, campaignFilter, shiftFilter]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
     return emails.filter((email) => {
+      if (shiftFilter !== 'all' && email.shift !== shiftFilter) return false;
       if (statusFilter === 'replied' && email.replyCount === 0) return false;
       if (
         statusFilter === 'opened' &&
@@ -120,10 +127,11 @@ export function TrackedEmailsView({
         email.recipientName.toLowerCase().includes(q) ||
         email.subject.toLowerCase().includes(q) ||
         email.campaign.toLowerCase().includes(q) ||
+        email.shiftDateLabel.toLowerCase().includes(q) ||
         (email.delivery.bounce?.smtpCode || '').toLowerCase().includes(q)
       );
     });
-  }, [emails, search, statusFilter, campaignFilter]);
+  }, [emails, search, statusFilter, campaignFilter, shiftFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -250,6 +258,18 @@ export function TrackedEmailsView({
             })}
           </div>
 
+          <select
+            value={shiftFilter}
+            onChange={(e) => onShiftFilterChange(e.target.value as 'all' | WorkShift)}
+            aria-label="Filter by Lagos work shift"
+            className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
+          >
+            <option value="all">All shifts (WAT)</option>
+            <option value="day">Day Shift · 3–6 PM</option>
+            <option value="night">Night Shift · 11 PM–2 AM</option>
+            <option value="off">Off-hours</option>
+          </select>
+
           {campaigns.length > 0 && (
             <select
               value={campaignFilter}
@@ -273,7 +293,7 @@ export function TrackedEmailsView({
           </span>
           <button
             type="button"
-            onClick={onExportCsv}
+            onClick={() => onExportCsv(filtered)}
             className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
@@ -311,6 +331,7 @@ export function TrackedEmailsView({
                 setSearch('');
                 setStatusFilter('all');
                 setCampaignFilter('all');
+                onShiftFilterChange('all');
               }}
               className="mt-2 text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
             >
@@ -319,7 +340,95 @@ export function TrackedEmailsView({
           </div>
         ) : (
           <>
-            <div className="overflow-x-auto">
+            {/* Touch-Friendly Mobile Email Card List */}
+            <ul className="md:hidden divide-y divide-slate-200/80 dark:divide-slate-800/80">
+              {paginatedEmails.map((email) => (
+                <li key={email.id}>
+                  <div
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectEmail(email.id)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        onSelectEmail(email.id);
+                      }
+                    }}
+                    className="p-4 active:bg-slate-50 dark:active:bg-slate-800/60 transition-colors space-y-2 cursor-pointer"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
+                          {email.recipientName || email.recipient}
+                        </p>
+                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">
+                          {email.subject}
+                        </p>
+                      </div>
+                      <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500 whitespace-nowrap shrink-0">
+                        {formatRelativeTime(
+                          email.delivery.bounce?.timestamp ||
+                            email.lastRepliedAt ||
+                            email.lastOpenedAt ||
+                            email.createdAt
+                        )}
+                      </span>
+                    </div>
+
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+                      {email.delivery.status === 'rate_limited' ? (
+                        <span className="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
+                          <AlertOctagon className="w-3.5 h-3.5" />
+                          Limit hit
+                        </span>
+                      ) : email.delivery.status === 'bounced' ? (
+                        <span className="inline-flex items-center gap-1 font-semibold text-red-600 dark:text-red-400">
+                          <AlertTriangle className="w-3.5 h-3.5" />
+                          {email.delivery.bounce?.category === 'blocked' ? 'Blocked' : 'Bounced'}
+                        </span>
+                      ) : email.delivery.status === 'not_sent' ? (
+                        <span className="inline-flex items-center gap-1 font-semibold text-amber-700 dark:text-amber-400">
+                          <Clock className="w-3.5 h-3.5" />
+                          Not sent
+                        </span>
+                      ) : email.delivery.status === 'sent' ? (
+                        <span className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          Sent
+                        </span>
+                      ) : null}
+
+                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+
+                      {email.replyCount > 0 ? (
+                        <span className="font-semibold text-violet-700 dark:text-violet-400">
+                          Replied ({email.replyCount})
+                        </span>
+                      ) : email.totalClickCount > 0 ? (
+                        <span className="font-semibold text-blue-700 dark:text-blue-400">
+                          {email.totalClickCount} clicks
+                        </span>
+                      ) : email.validOpenCount > 0 ? (
+                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                          {email.validOpenCount} views
+                        </span>
+                      ) : (
+                        <span className="text-slate-500 dark:text-slate-400">Unopened</span>
+                      )}
+
+                      <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                        {formatShiftShortName(email.shift)} ({email.shiftDateLabel})
+                      </span>
+                    </div>
+                  </div>
+                </li>
+              ))}
+            </ul>
+
+            {/* Desktop Data Grid */}
+            <div className="hidden md:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
@@ -348,6 +457,10 @@ export function TrackedEmailsView({
                         </p>
                         <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
                           <span className="truncate">{email.subject}</span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                          <span className="whitespace-nowrap shrink-0 text-[11px] font-mono tabular-nums">
+                            {formatShiftShortName(email.shift)}
+                          </span>
                           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
                           <span className="whitespace-nowrap shrink-0 text-[11px]">{email.campaign}</span>
                         </div>

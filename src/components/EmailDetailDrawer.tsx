@@ -205,6 +205,15 @@ export function EmailDetailDrawer({
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
                   <span className="font-medium text-slate-700 dark:text-slate-300">{email.recipient}</span>
                   <span aria-hidden="true">·</span>
+                  <span>
+                    {email.shift === 'day'
+                      ? 'Day Shift (3–6 PM WAT)'
+                      : email.shift === 'night'
+                        ? 'Night Shift (11 PM–2 AM WAT)'
+                        : 'Off-hours (WAT)'}{' '}
+                    · {email.shiftDateLabel}
+                  </span>
+                  <span aria-hidden="true">·</span>
                   <span>{email.campaign}</span>
                   <span aria-hidden="true">·</span>
                   <span>{formatSourceLabel(email.source)}</span>

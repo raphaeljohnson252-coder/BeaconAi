@@ -28,6 +28,11 @@ import type {
   TrackedLink,
   TrackerSource,
 } from '../types';
+import {
+  buildLagosShiftAnalytics,
+  classifyLagosShift,
+  formatShiftCsvLabel,
+} from './shifts';
 
 export interface UserProfileRecord {
   uid: string;
@@ -590,6 +595,8 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
     }))
   );
 
+  const lagosShift = classifyLagosShift(delivery.sentAt || email.createdAt);
+
   return {
     ...email,
     pixelUrl,
@@ -605,6 +612,10 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
     firstOpenedAt,
     lastOpenedAt,
     delivery,
+    shift: lagosShift.shift,
+    shiftDate: lagosShift.shiftDate,
+    shiftDateLabel: lagosShift.shiftDateLabel,
+    lagosTimeLabel: lagosShift.lagosTimeLabel,
     status,
     computedLinks,
   };
@@ -722,32 +733,35 @@ export function assembleDashboardPayload(
     replyRate: totalTracked > 0 ? Math.round((repliedEmails / totalTracked) * 1000) / 10 : 0,
   };
 
-  // Build 14-day series
-  const dailySeries: DailySeriesPoint[] = [];
-  const dayMap = new Map<string, DailySeriesPoint>();
-  const now = new Date();
-  for (let i = 13; i >= 0; i--) {
-    const d = new Date(now);
-    d.setUTCHours(0, 0, 0, 0);
-    d.setUTCDate(d.getUTCDate() - i);
-    const key = d.toISOString().slice(0, 10);
-    const label = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
-    const pt: DailySeriesPoint = { date: key, label, opens: 0, clicks: 0, sent: 0 };
-    dailySeries.push(pt);
-    dayMap.set(key, pt);
-  }
+  // Build 14-day Lagos shift analytics & aligned daily wave series
+  const { totals: shiftTotals, dailyRows: dailyShiftBreakdown } = buildLagosShiftAnalytics(computedEmails, 14);
+
+  const dailySeries: DailySeriesPoint[] = [...dailyShiftBreakdown]
+    .reverse()
+    .map((row) => ({
+      date: row.date,
+      label: row.label,
+      opens: 0,
+      clicks: 0,
+      sent: row.totalSent,
+      daySent: row.day.sent,
+      nightSent: row.night.sent,
+      offSent: row.off.sent,
+    }));
+
+  const dayMap = new Map<string, DailySeriesPoint>(dailySeries.map((pt) => [pt.date, pt]));
 
   for (const email of emails) {
-    const sentBucket = dayMap.get(email.createdAt.slice(0, 10));
-    if (sentBucket) sentBucket.sent += 1;
     for (const o of email.opens) {
       if (o.isSelfPreview) continue;
-      const b = dayMap.get(o.timestamp.slice(0, 10));
+      const key = classifyLagosShift(o.timestamp).shiftDate;
+      const b = dayMap.get(key);
       if (b) b.opens += 1;
     }
     for (const l of email.links) {
       for (const c of l.clicks) {
-        const b = dayMap.get(c.timestamp.slice(0, 10));
+        const key = classifyLagosShift(c.timestamp).shiftDate;
+        const b = dayMap.get(key);
         if (b) b.clicks += 1;
       }
     }
@@ -830,6 +844,8 @@ export function assembleDashboardPayload(
     config,
     metrics,
     dailySeries,
+    shiftTotals,
+    dailyShiftBreakdown,
     recentActivity: recentActivity.slice(0, 40),
     campaigns,
     emails: computedEmails,
@@ -848,6 +864,9 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
     'Name',
     'Subject',
     'Campaign',
+    'Work Shift (Lagos)',
+    'Shift Date (Lagos)',
+    'Lagos Time',
     'Source',
     'Delivery Status',
     'Bounce Code',
@@ -871,6 +890,9 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
       e.recipientName,
       e.subject,
       e.campaign,
+      formatShiftCsvLabel(e.shift),
+      e.shiftDate,
+      e.lagosTimeLabel,
       e.source,
       e.delivery.status,
       e.delivery.bounce?.smtpCode || '',

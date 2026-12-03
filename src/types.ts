@@ -6,6 +6,30 @@ export type DeliveryStatus = 'sent' | 'not_sent' | 'bounced' | 'rate_limited' | 
 
 export type BounceCategory = 'blocked' | 'rate_limit' | 'invalid_address' | 'bounced';
 
+export type WorkShift = 'day' | 'night' | 'off';
+
+export interface ShiftBucketStats {
+  sent: number;
+  opened: number;
+  bounced: number;
+  replied: number;
+}
+
+export interface DailyShiftRow {
+  date: string;
+  label: string;
+  day: ShiftBucketStats;
+  night: ShiftBucketStats;
+  off: ShiftBucketStats;
+  totalSent: number;
+}
+
+export interface ShiftSummaryTotals {
+  day: ShiftBucketStats;
+  night: ShiftBucketStats;
+  off: ShiftBucketStats;
+}
+
 export interface EmailBounceInfo {
   id: string;
   threadId: string;
@@ -105,6 +129,10 @@ export interface TrackedEmailComputed extends TrackedEmail {
   firstOpenedAt: string | null;
   lastOpenedAt: string | null;
   delivery: EmailDeliveryRecord;
+  shift: WorkShift;
+  shiftDate: string;
+  shiftDateLabel: string;
+  lagosTimeLabel: string;
   status: 'replied' | 'clicked' | 'opened' | 'bounced' | 'rate_limited' | 'not_sent' | 'unopened';
   computedLinks: Array<
     TrackedLink & {
@@ -141,6 +169,9 @@ export interface DailySeriesPoint {
   opens: number;
   clicks: number;
   sent: number;
+  daySent: number;
+  nightSent: number;
+  offSent: number;
 }
 
 export interface DashboardMetrics {
@@ -172,6 +203,8 @@ export interface DashboardPayload {
   config: AppConfig;
   metrics: DashboardMetrics;
   dailySeries: DailySeriesPoint[];
+  shiftTotals: ShiftSummaryTotals;
+  dailyShiftBreakdown: DailyShiftRow[];
   recentActivity: ActivityItem[];
   campaigns: string[];
   emails: TrackedEmailComputed[];

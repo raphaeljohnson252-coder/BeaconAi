@@ -6,7 +6,7 @@ interface DailyWaveChartProps {
   dailySeries: DailySeriesPoint[];
 }
 
-type WaveMode = 'all' | 'sent' | 'engagement';
+type WaveMode = 'all' | 'day' | 'night' | 'engagement';
 
 interface Point {
   x: number;
@@ -111,12 +111,19 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
     return () => window.cancelAnimationFrame(rafId);
   }, []);
 
-  const showSent = mode === 'all' || mode === 'sent';
+  const showSent = mode === 'all' || mode === 'day' || mode === 'night';
   const showEngagement = mode === 'all' || mode === 'engagement';
+
+  const getSentMetric = (d: DailySeriesPoint) => {
+    if (mode === 'day') return d.daySent;
+    if (mode === 'night') return d.nightSent;
+    return d.sent;
+  };
 
   const maxDayValue = useMemo(() => {
     const vals = dailySeries.map((d) => {
-      if (mode === 'sent') return d.sent;
+      if (mode === 'day') return d.daySent;
+      if (mode === 'night') return d.nightSent;
       if (mode === 'engagement') return Math.max(d.opens, d.clicks);
       return Math.max(d.sent, d.opens, d.clicks);
     });
@@ -124,8 +131,13 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
   }, [dailySeries, mode]);
 
   const totalSent14d = useMemo(
-    () => dailySeries.reduce((sum, d) => sum + d.sent, 0),
-    [dailySeries]
+    () =>
+      dailySeries.reduce((sum, d) => {
+        if (mode === 'day') return sum + d.daySent;
+        if (mode === 'night') return sum + d.nightSent;
+        return sum + d.sent;
+      }, 0),
+    [dailySeries, mode]
   );
 
   // Coordinate space for crisp responsive SVG
@@ -153,12 +165,12 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
       const x = padLeft + i * stepX;
       return {
         x,
-        sentY: mapY(d.sent),
+        sentY: mapY(getSentMetric(d)),
         opensY: mapY(d.opens),
         clicksY: mapY(d.clicks),
       };
     });
-  }, [dailySeries, maxDayValue, stepX]);
+  }, [dailySeries, maxDayValue, stepX, mode]);
 
   // Sub-sampled flowing wave paths with gentle liquid undulation
   const sampleWavePoints = (
@@ -197,8 +209,8 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
     return pts;
   };
 
-  const sentFrontPts = showSent ? sampleWavePoints((d) => d.sent, 0, 1.0) : [];
-  const sentGhostPts = showSent ? sampleWavePoints((d) => d.sent * 0.86, 1.45, 1.35) : [];
+  const sentFrontPts = showSent ? sampleWavePoints(getSentMetric, 0, 1.0) : [];
+  const sentGhostPts = showSent ? sampleWavePoints((d) => getSentMetric(d) * 0.86, 1.45, 1.35) : [];
   const opensPts = showEngagement ? sampleWavePoints((d) => d.opens, 2.2, 0.85) : [];
   const clicksPts = showEngagement ? sampleWavePoints((d) => d.clicks, 3.6, 0.65) : [];
 
@@ -237,13 +249,14 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
           <div
             role="group"
             aria-label="Chart wave filter"
-            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg"
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg overflow-x-auto max-w-full"
           >
             {(
               [
                 { id: 'all', label: 'All' },
-                { id: 'sent', label: 'Sent' },
-                { id: 'engagement', label: 'Opens & Clicks' },
+                { id: 'day', label: 'Day 3–6 PM' },
+                { id: 'night', label: 'Night 11–2 AM' },
+                { id: 'engagement', label: 'Opens' },
               ] as const
             ).map((opt) => {
               const active = mode === opt.id;
@@ -252,7 +265,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
                   key={opt.id}
                   type="button"
                   onClick={() => setMode(opt.id)}
-                  className={`relative px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                  className={`relative px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active
                       ? 'text-slate-900 dark:text-white'
                       : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -274,8 +287,12 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
           {/* Live Readout */}
           <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-700 pl-3 min-w-[210px] text-right">
             {activeDay
-              ? `${activeDay.label}: ${activeDay.sent} sent · ${activeDay.opens} opens · ${activeDay.clicks} clicks`
-              : `${totalSent14d} sent in 14d · Peak ${maxDayValue}/day`}
+              ? mode === 'day'
+                ? `${activeDay.label} Day: ${activeDay.daySent} sent`
+                : mode === 'night'
+                  ? `${activeDay.label} Night: ${activeDay.nightSent} sent`
+                  : `${activeDay.label}: ${activeDay.sent} sent (${activeDay.daySent}d/${activeDay.nightSent}n) · ${activeDay.opens} opens`
+              : `${totalSent14d} ${mode === 'day' ? 'Day' : mode === 'night' ? 'Night' : ''} sent in 14d · Peak ${maxDayValue}/day`}
           </span>
         </div>
       </div>
@@ -286,7 +303,11 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
           {showSent && (
             <span className="inline-flex items-center gap-1.5">
               <span className="w-3 h-1.5 rounded-full bg-gradient-to-r from-blue-600 to-sky-400 inline-block" aria-hidden="true" />
-              Emails sent
+              {mode === 'day'
+                ? 'Day Shift (3–6 PM WAT)'
+                : mode === 'night'
+                  ? 'Night Shift (11 PM–2 AM WAT)'
+                  : 'Emails sent'}
             </span>
           )}
           {showEngagement && (
