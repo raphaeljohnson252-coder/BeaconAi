@@ -20,6 +20,7 @@ import type {
   DashboardMetrics,
   DashboardPayload,
   DeviceCategory,
+  EmailDeliveryRecord,
   EmailReply,
   OpenEvent,
   TrackedEmail,
@@ -548,14 +549,34 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
   const lastOpenedAt = validOpens.length > 0 ? validOpens[validOpens.length - 1].timestamp : null;
   const lastRepliedAt = replies.length > 0 ? replies[replies.length - 1].timestamp : null;
 
-  const status: 'replied' | 'clicked' | 'opened' | 'unopened' =
-    replies.length > 0
-      ? 'replied'
-      : totalClickCount > 0
-        ? 'clicked'
-        : validOpens.length > 0
-          ? 'opened'
-          : 'unopened';
+  const baseDelivery: EmailDeliveryRecord = email.delivery || {
+    status: validOpens.length > 0 || totalClickCount > 0 || replies.length > 0 ? 'sent' : 'unknown',
+    sentAt: validOpens.length > 0 || totalClickCount > 0 || replies.length > 0 ? email.createdAt : null,
+    gmailMessageId: null,
+    bounce: null,
+  };
+
+  // If the email already has verified opens, clicks, or replies, it definitely sent
+  const delivery: EmailDeliveryRecord =
+    baseDelivery.status === 'not_sent' &&
+    (validOpens.length > 0 || totalClickCount > 0 || replies.length > 0)
+      ? { ...baseDelivery, status: 'sent', sentAt: email.createdAt }
+      : baseDelivery;
+
+  const status: TrackedEmailComputed['status'] =
+    delivery.status === 'rate_limited'
+      ? 'rate_limited'
+      : delivery.status === 'bounced'
+        ? 'bounced'
+        : replies.length > 0
+          ? 'replied'
+          : totalClickCount > 0
+            ? 'clicked'
+            : validOpens.length > 0
+              ? 'opened'
+              : delivery.status === 'not_sent'
+                ? 'not_sent'
+                : 'unopened';
 
   const musePrompt = buildMusePrompt(
     email.recipient,
@@ -583,6 +604,7 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
     lastRepliedAt,
     firstOpenedAt,
     lastOpenedAt,
+    delivery,
     status,
     computedLinks,
   };
@@ -593,7 +615,8 @@ export function assembleDashboardPayload(
   eventDocs: StoredEventDoc[],
   config: AppConfig,
   senderIpHashes?: Set<string>,
-  repliesByEmailId?: Record<string, EmailReply[]>
+  repliesByEmailId?: Record<string, EmailReply[]>,
+  deliveryByEmailId?: Record<string, EmailDeliveryRecord>
 ): DashboardPayload {
   const opensByEmail = new Map<string, OpenEvent[]>();
   const clicksByLink = new Map<string, ClickEvent[]>();
@@ -654,6 +677,7 @@ export function assembleDashboardPayload(
       opens: opensByEmail.get(docItem.id) || [],
       links,
       replies: repliesByEmailId?.[docItem.id] || [],
+      delivery: deliveryByEmailId?.[docItem.id],
     };
   });
 
@@ -662,6 +686,15 @@ export function assembleDashboardPayload(
     .sort((a, b) => Date.parse(b.createdAt) - Date.parse(a.createdAt));
 
   const totalTracked = computedEmails.length;
+  const bouncedEmails = computedEmails.filter((e) => e.delivery.status === 'bounced').length;
+  const rateLimitedEmails = computedEmails.filter((e) => e.delivery.status === 'rate_limited').length;
+  const notSentCount = computedEmails.filter((e) => e.delivery.status === 'not_sent').length;
+  const sentConfirmed = computedEmails.filter((e) => e.delivery.status === 'sent').length;
+  const totalFailed = bouncedEmails + rateLimitedEmails;
+  const deliveredDenominator = sentConfirmed + totalFailed;
+  const deliveryRate =
+    deliveredDenominator > 0 ? Math.round((sentConfirmed / deliveredDenominator) * 1000) / 10 : 100;
+
   const openedEmails = computedEmails.filter(
     (e) => e.validOpenCount > 0 || e.totalClickCount > 0 || e.replyCount > 0
   ).length;
@@ -673,6 +706,11 @@ export function assembleDashboardPayload(
 
   const metrics: DashboardMetrics = {
     totalTracked,
+    sentConfirmed,
+    notSentCount,
+    bouncedEmails,
+    rateLimitedEmails,
+    deliveryRate,
     openedEmails,
     openRate: totalTracked > 0 ? Math.round((openedEmails / totalTracked) * 1000) / 10 : 0,
     totalViews,
@@ -765,6 +803,22 @@ export function assembleDashboardPayload(
         replySnippet: r.snippet,
       });
     }
+    if (email.delivery?.bounce) {
+      const b = email.delivery.bounce;
+      recentActivity.push({
+        id: `bounce_${b.id}`,
+        type: b.category === 'rate_limit' ? 'rate_limit' : 'bounce',
+        emailId: email.id,
+        recipient: email.recipient,
+        subject: email.subject,
+        campaign: email.campaign,
+        timestamp: b.timestamp,
+        client: b.smtpCode ? `SMTP ${b.smtpCode}` : 'Mail Delivery System',
+        device: 'Unknown',
+        bounceCode: b.smtpCode,
+        bounceReason: b.reason,
+      });
+    }
   }
   recentActivity.sort((a, b) => Date.parse(b.timestamp) - Date.parse(a.timestamp));
 
@@ -795,6 +849,9 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
     'Subject',
     'Campaign',
     'Source',
+    'Delivery Status',
+    'Bounce Code',
+    'Bounce Reason',
     'Status',
     'Views',
     'Unique Viewers',
@@ -815,6 +872,9 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
       e.subject,
       e.campaign,
       e.source,
+      e.delivery.status,
+      e.delivery.bounce?.smtpCode || '',
+      e.delivery.bounce?.reason || '',
       e.status,
       e.validOpenCount,
       e.uniqueViewerCount,

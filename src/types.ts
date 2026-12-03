@@ -2,6 +2,41 @@ export type DeviceCategory = 'Desktop' | 'Mobile' | 'Proxy' | 'Unknown';
 
 export type TrackerSource = 'dashboard' | 'muse-api' | 'batch-csv';
 
+export type DeliveryStatus = 'sent' | 'not_sent' | 'bounced' | 'rate_limited' | 'unknown';
+
+export type BounceCategory = 'blocked' | 'rate_limit' | 'invalid_address' | 'bounced';
+
+export interface EmailBounceInfo {
+  id: string;
+  threadId: string;
+  timestamp: string;
+  category: BounceCategory;
+  smtpCode: string;
+  reason: string;
+  snippet: string;
+}
+
+export interface EmailDeliveryRecord {
+  status: DeliveryStatus;
+  sentAt: string | null;
+  gmailMessageId: string | null;
+  bounce: EmailBounceInfo | null;
+}
+
+export interface GmailQuotaStatus {
+  sentLast24h: number;
+  sentLast1h: number;
+  dailyLimit: number;
+  isWorkspaceAccount: boolean;
+  limitWarningActive: boolean;
+  recentLimitBounce: {
+    timestamp: string;
+    reason: string;
+    smtpCode: string;
+  } | null;
+  lastSyncedAt: string;
+}
+
 export interface OpenEvent {
   id: string;
   timestamp: string;
@@ -53,6 +88,7 @@ export interface TrackedEmail {
   opens: OpenEvent[];
   links: TrackedLink[];
   replies?: EmailReply[];
+  delivery?: EmailDeliveryRecord;
 }
 
 export interface TrackedEmailComputed extends TrackedEmail {
@@ -68,7 +104,8 @@ export interface TrackedEmailComputed extends TrackedEmail {
   lastRepliedAt: string | null;
   firstOpenedAt: string | null;
   lastOpenedAt: string | null;
-  status: 'replied' | 'clicked' | 'opened' | 'unopened';
+  delivery: EmailDeliveryRecord;
+  status: 'replied' | 'clicked' | 'opened' | 'bounced' | 'rate_limited' | 'not_sent' | 'unopened';
   computedLinks: Array<
     TrackedLink & {
       trackedUrl: string;
@@ -80,7 +117,7 @@ export interface TrackedEmailComputed extends TrackedEmail {
 
 export interface ActivityItem {
   id: string;
-  type: 'open' | 'click' | 'reply';
+  type: 'open' | 'click' | 'reply' | 'bounce' | 'rate_limit';
   emailId: string;
   recipient: string;
   subject: string;
@@ -94,6 +131,8 @@ export interface ActivityItem {
   destinationUrl?: string;
   replySnippet?: string;
   replyFrom?: string;
+  bounceCode?: string;
+  bounceReason?: string;
 }
 
 export interface DailySeriesPoint {
@@ -106,6 +145,11 @@ export interface DailySeriesPoint {
 
 export interface DashboardMetrics {
   totalTracked: number;
+  sentConfirmed: number;
+  notSentCount: number;
+  bouncedEmails: number;
+  rateLimitedEmails: number;
+  deliveryRate: number;
   openedEmails: number;
   openRate: number;
   totalViews: number;

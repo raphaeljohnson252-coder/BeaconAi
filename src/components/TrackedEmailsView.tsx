@@ -1,24 +1,45 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Check, ChevronLeft, ChevronRight, Copy, Download, Eye, Plus, Search, X, Zap } from 'lucide-react';
+import { motion } from 'motion/react';
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Clock,
+  Copy,
+  Download,
+  Eye,
+  Mail,
+  Plus,
+  Search,
+  X,
+  Zap,
+} from 'lucide-react';
 import type { TrackedEmailComputed } from '../types';
 import { copyToClipboard, formatRelativeTime, formatSourceLabel } from '../lib/format';
 
 interface TrackedEmailsViewProps {
   emails: TrackedEmailComputed[];
   campaigns: string[];
+  gmailConnected: boolean;
+  onConnectGmail: () => Promise<void>;
   onSelectEmail: (emailId: string) => void;
   onNavigateCreate: () => void;
   onTestOpen: (token: string) => Promise<void>;
   onExportCsv: () => void;
 }
 
-type StatusFilter = 'all' | 'replied' | 'opened' | 'clicked' | 'unopened';
+type StatusFilter = 'all' | 'opened' | 'replied' | 'bounced' | 'not_sent' | 'unopened';
 
 const PAGE_SIZE = 50;
 
 export function TrackedEmailsView({
   emails,
   campaigns,
+  gmailConnected,
+  onConnectGmail,
   onSelectEmail,
   onNavigateCreate,
   onTestOpen,
@@ -31,22 +52,28 @@ export function TrackedEmailsView({
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [testingToken, setTestingToken] = useState<string | null>(null);
 
-  // Reset pagination whenever filters change
   useEffect(() => {
     setPage(1);
   }, [search, statusFilter, campaignFilter]);
 
-  // Pre-compute live tab counts scoped to active campaign filter
   const statusCounts = useMemo(() => {
-    const counts = { all: 0, replied: 0, opened: 0, clicked: 0, unopened: 0 };
+    const counts = { all: 0, opened: 0, replied: 0, bounced: 0, not_sent: 0, unopened: 0 };
     for (const email of emails) {
       if (campaignFilter !== 'all' && email.campaign !== campaignFilter) continue;
       counts.all += 1;
+      if (email.delivery.status === 'bounced' || email.delivery.status === 'rate_limited') {
+        counts.bounced += 1;
+      } else if (email.delivery.status === 'not_sent') {
+        counts.not_sent += 1;
+      }
       if (email.replyCount > 0) counts.replied += 1;
-      if (email.totalClickCount > 0) counts.clicked += 1;
       if (email.validOpenCount > 0 || email.totalClickCount > 0 || email.replyCount > 0) {
         counts.opened += 1;
-      } else {
+      } else if (
+        email.delivery.status !== 'bounced' &&
+        email.delivery.status !== 'rate_limited' &&
+        email.delivery.status !== 'not_sent'
+      ) {
         counts.unopened += 1;
       }
     }
@@ -65,10 +92,24 @@ export function TrackedEmailsView({
       ) {
         return false;
       }
-      if (statusFilter === 'clicked' && email.totalClickCount === 0) return false;
+      if (
+        statusFilter === 'bounced' &&
+        email.delivery.status !== 'bounced' &&
+        email.delivery.status !== 'rate_limited'
+      ) {
+        return false;
+      }
+      if (statusFilter === 'not_sent' && email.delivery.status !== 'not_sent') {
+        return false;
+      }
       if (
         statusFilter === 'unopened' &&
-        (email.validOpenCount > 0 || email.totalClickCount > 0 || email.replyCount > 0)
+        (email.validOpenCount > 0 ||
+          email.totalClickCount > 0 ||
+          email.replyCount > 0 ||
+          email.delivery.status === 'bounced' ||
+          email.delivery.status === 'rate_limited' ||
+          email.delivery.status === 'not_sent')
       ) {
         return false;
       }
@@ -78,7 +119,8 @@ export function TrackedEmailsView({
         email.recipient.toLowerCase().includes(q) ||
         email.recipientName.toLowerCase().includes(q) ||
         email.subject.toLowerCase().includes(q) ||
-        email.campaign.toLowerCase().includes(q)
+        email.campaign.toLowerCase().includes(q) ||
+        (email.delivery.bounce?.smtpCode || '').toLowerCase().includes(q)
       );
     });
   }, [emails, search, statusFilter, campaignFilter]);
@@ -112,8 +154,28 @@ export function TrackedEmailsView({
 
   return (
     <div className="space-y-4">
+      {/* Subtle prompt if Gmail delivery sync isn't connected yet */}
+      {!gmailConnected && emails.length > 0 && (
+        <div className="surface-card rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+          <p className="text-slate-600 dark:text-slate-300">
+            Connect Gmail to automatically see whether each message <span className="font-semibold text-slate-900 dark:text-white">Sent</span>,{' '}
+            <span className="font-semibold text-slate-900 dark:text-white">Not Sent</span>,{' '}
+            <span className="font-semibold text-red-600 dark:text-red-400">Bounced</span>, or hit a{' '}
+            <span className="font-semibold text-amber-700 dark:text-amber-400">Sending Limit</span>.
+          </p>
+          <button
+            type="button"
+            onClick={() => void onConnectGmail()}
+            className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-500/15 border border-blue-200 dark:border-blue-700/60 hover:bg-blue-100/80 dark:hover:bg-blue-500/25 rounded-lg whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+          >
+            <Mail className="w-3.5 h-3.5" />
+            Connect Gmail
+          </button>
+        </div>
+      )}
+
       {/* Filter Toolbar */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      <div className="surface-card rounded-xl p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1 min-w-0">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -121,9 +183,9 @@ export function TrackedEmailsView({
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search recipient, subject, campaign..."
+              placeholder="Search recipient, subject, SMTP code..."
               aria-label="Search tracked emails"
-              className="w-full pl-9 pr-8 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
+              className="w-full pl-9 pr-8 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500 transition-colors"
             />
             {search && (
               <button
@@ -139,34 +201,53 @@ export function TrackedEmailsView({
 
           <div
             role="group"
-            aria-label="Filter by open status"
-            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md self-start overflow-x-auto max-w-full"
+            aria-label="Filter by delivery or engagement status"
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg self-start overflow-x-auto max-w-full"
           >
             {(
               [
                 { id: 'all', label: 'All', count: statusCounts.all },
-                { id: 'replied', label: 'Replied', count: statusCounts.replied },
                 { id: 'opened', label: 'Opened', count: statusCounts.opened },
-                { id: 'clicked', label: 'Clicked', count: statusCounts.clicked },
+                { id: 'replied', label: 'Replied', count: statusCounts.replied },
+                { id: 'bounced', label: 'Bounced', count: statusCounts.bounced },
+                { id: 'not_sent', label: 'Not Sent', count: statusCounts.not_sent },
                 { id: 'unopened', label: 'Unopened', count: statusCounts.unopened },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusFilter(tab.id)}
-                className={`px-2.5 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
-                  statusFilter === tab.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                <span>{tab.label}</span>
-                <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
-                  {tab.count}
-                </span>
-              </button>
-            ))}
+            ).map((tab) => {
+              const active = statusFilter === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.id)}
+                  className={`relative px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                    active
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="emailsFilterActiveBg"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
+                  <span
+                    className={`relative z-10 text-[11px] font-mono tabular-nums ${
+                      tab.id === 'bounced' && tab.count > 0
+                        ? 'text-red-600 dark:text-red-400 font-semibold'
+                        : tab.id === 'not_sent' && tab.count > 0
+                          ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                          : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              );
+            })}
           </div>
 
           {campaigns.length > 0 && (
@@ -174,7 +255,7 @@ export function TrackedEmailsView({
               value={campaignFilter}
               onChange={(e) => setCampaignFilter(e.target.value)}
               aria-label="Filter by campaign"
-              className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
+              className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
             >
               <option value="all">All campaigns ({campaigns.length})</option>
               {campaigns.map((c) => (
@@ -193,7 +274,7 @@ export function TrackedEmailsView({
           <button
             type="button"
             onClick={onExportCsv}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             Export CSV
@@ -202,7 +283,7 @@ export function TrackedEmailsView({
       </div>
 
       {/* Data Grid */}
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+      <div className="surface-card rounded-xl overflow-hidden">
         {emails.length === 0 ? (
           <div className="px-6 py-14 text-center">
             <Eye className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
@@ -213,7 +294,7 @@ export function TrackedEmailsView({
             <button
               type="button"
               onClick={onNavigateCreate}
-              className="mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors cursor-pointer"
+              className="btn-press mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Create First Tracker
@@ -241,22 +322,22 @@ export function TrackedEmailsView({
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] uppercase tracking-wide font-semibold text-slate-500 dark:text-slate-400">
+                  <tr className="border-b border-slate-200/90 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/50 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
                     <th className="py-2.5 px-4">Recipient &amp; subject</th>
-                    <th className="py-2.5 px-4">Campaign</th>
-                    <th className="py-2.5 px-4">Status</th>
+                    <th className="py-2.5 px-4">Delivery</th>
+                    <th className="py-2.5 px-4">Engagement</th>
                     <th className="py-2.5 px-4 text-right">Views</th>
                     <th className="py-2.5 px-4 text-right">Clicks</th>
                     <th className="py-2.5 px-4 text-right">Last activity</th>
                     <th className="py-2.5 px-4 text-right">Actions</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-sm">
+                <tbody className="divide-y divide-slate-200/80 dark:divide-slate-800/80 text-sm">
                   {paginatedEmails.map((email) => (
                     <tr
                       key={email.id}
                       onClick={() => onSelectEmail(email.id)}
-                      className="hover:bg-slate-50 dark:hover:bg-slate-800/50 transition-colors cursor-pointer"
+                      className="hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors duration-150 cursor-pointer"
                     >
                       <td className="py-2.5 px-4 max-w-xs">
                         <p className="text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100 truncate">
@@ -265,27 +346,87 @@ export function TrackedEmailsView({
                             {email.recipientName ? `<${email.recipient}>` : email.recipient}
                           </span>
                         </p>
-                        <p className="text-xs text-slate-500 dark:text-slate-400 truncate mt-0.5">{email.subject}</p>
+                        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-slate-500 dark:text-slate-400">
+                          <span className="truncate">{email.subject}</span>
+                          <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">·</span>
+                          <span className="whitespace-nowrap shrink-0 text-[11px]">{email.campaign}</span>
+                        </div>
                       </td>
 
+                      {/* Delivery Status Column */}
                       <td className="py-2.5 px-4 whitespace-nowrap">
-                        <p className="text-xs font-medium text-slate-700 dark:text-slate-300">{email.campaign}</p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {formatSourceLabel(email.source)}
-                        </p>
+                        {email.delivery.status === 'rate_limited' ? (
+                          <div title={email.delivery.bounce?.reason}>
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 dark:text-red-400">
+                              <AlertOctagon className="w-3.5 h-3.5 shrink-0" />
+                              Limit hit
+                            </span>
+                            {email.delivery.bounce?.smtpCode && (
+                              <span className="block text-[11px] font-mono text-red-500/90 dark:text-red-400/80">
+                                SMTP {email.delivery.bounce.smtpCode}
+                              </span>
+                            )}
+                          </div>
+                        ) : email.delivery.status === 'bounced' ? (
+                          <div title={email.delivery.bounce?.reason}>
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-red-600 dark:text-red-400">
+                              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                              {email.delivery.bounce?.category === 'blocked'
+                                ? 'Blocked'
+                                : email.delivery.bounce?.category === 'invalid_address'
+                                  ? 'Invalid address'
+                                  : 'Bounced'}
+                            </span>
+                            {email.delivery.bounce?.smtpCode && (
+                              <span className="block text-[11px] font-mono text-red-500/90 dark:text-red-400/80">
+                                SMTP {email.delivery.bounce.smtpCode}
+                              </span>
+                            )}
+                          </div>
+                        ) : email.delivery.status === 'not_sent' ? (
+                          <div title="Tracker was created, but no matching sent message was found in Gmail Sent">
+                            <span className="inline-flex items-center gap-1 text-xs font-semibold text-amber-700 dark:text-amber-400">
+                              <Clock className="w-3.5 h-3.5 shrink-0" />
+                              Not sent
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              Not in Gmail Sent
+                            </span>
+                          </div>
+                        ) : email.delivery.status === 'sent' ? (
+                          <div>
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                              <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                              Sent
+                            </span>
+                            <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                              {formatSourceLabel(email.source)}
+                            </span>
+                          </div>
+                        ) : (
+                          <div>
+                            <span className="text-xs text-slate-500 dark:text-slate-400">
+                              {gmailConnected ? 'Checking...' : 'Unverified'}
+                            </span>
+                            <span className="block text-[11px] text-slate-400 dark:text-slate-500">
+                              {formatSourceLabel(email.source)}
+                            </span>
+                          </div>
+                        )}
                       </td>
 
+                      {/* Engagement Column */}
                       <td className="py-2.5 px-4 whitespace-nowrap">
-                        {email.status === 'replied' ? (
+                        {email.replyCount > 0 ? (
                           <span className="text-xs font-semibold text-violet-700 dark:text-violet-400">
                             Replied ({email.replyCount})
                           </span>
-                        ) : email.status === 'clicked' ? (
+                        ) : email.totalClickCount > 0 ? (
                           <span className="text-xs font-semibold text-blue-700 dark:text-blue-400">Clicked</span>
-                        ) : email.status === 'opened' ? (
+                        ) : email.validOpenCount > 0 ? (
                           <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Opened</span>
                         ) : (
-                          <span className="text-xs font-medium text-slate-500 dark:text-slate-400">Unopened</span>
+                          <span className="text-xs text-slate-500 dark:text-slate-400">Unopened</span>
                         )}
                         {email.proxyOpenCount > 0 && (
                           <span className="block text-[11px] text-amber-700 dark:text-amber-400">
@@ -310,7 +451,12 @@ export function TrackedEmailsView({
                       </td>
 
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                        {formatRelativeTime(email.lastRepliedAt || email.lastOpenedAt || email.createdAt)}
+                        {formatRelativeTime(
+                          email.delivery.bounce?.timestamp ||
+                            email.lastRepliedAt ||
+                            email.lastOpenedAt ||
+                            email.createdAt
+                        )}
                       </td>
 
                       <td className="py-2.5 px-4 text-right whitespace-nowrap">
@@ -319,7 +465,7 @@ export function TrackedEmailsView({
                             type="button"
                             onClick={(e) => handleCopyMusePrompt(e, email)}
                             title="Copy Muse AI instruction snippet"
-                            className="inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors cursor-pointer"
+                            className="btn-press inline-flex items-center gap-1 px-2.5 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md cursor-pointer"
                           >
                             {copiedId === email.id ? (
                               <>
@@ -338,7 +484,7 @@ export function TrackedEmailsView({
                             disabled={testingToken === email.token}
                             onClick={(e) => handleQuickTest(e, email.token)}
                             title="Simulate recipient open to verify pixel"
-                            className="inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors disabled:opacity-50 cursor-pointer"
+                            className="btn-press inline-flex items-center gap-1 px-2 py-1 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md disabled:opacity-50 cursor-pointer"
                           >
                             <Zap className="w-3.5 h-3.5" />
                             {testingToken === email.token ? '...' : 'Test'}
@@ -352,7 +498,7 @@ export function TrackedEmailsView({
             </div>
 
             {totalPages > 1 && (
-              <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between gap-4 text-xs">
+              <div className="px-4 py-3 border-t border-slate-200/80 dark:border-slate-800 bg-slate-50/60 dark:bg-slate-950/40 flex items-center justify-between gap-4 text-xs">
                 <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                   Showing {pageStart + 1}–{Math.min(pageStart + PAGE_SIZE, filtered.length)} of {filtered.length}
                 </span>
@@ -361,7 +507,7 @@ export function TrackedEmailsView({
                     type="button"
                     disabled={safePage <= 1}
                     onClick={() => setPage((p) => Math.max(1, p - 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    className="btn-press inline-flex items-center gap-1 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md cursor-pointer"
                   >
                     <ChevronLeft className="w-3.5 h-3.5" />
                     Prev
@@ -373,7 +519,7 @@ export function TrackedEmailsView({
                     type="button"
                     disabled={safePage >= totalPages}
                     onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
-                    className="inline-flex items-center gap-1 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md transition-colors cursor-pointer"
+                    className="btn-press inline-flex items-center gap-1 px-2.5 py-1 font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-40 rounded-md cursor-pointer"
                   >
                     Next
                     <ChevronRight className="w-3.5 h-3.5" />

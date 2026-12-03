@@ -16,20 +16,24 @@ function getAudioContext(): AudioContext | null {
 }
 
 /**
- * Plays a gentle, executive chime when an email view, link click, or recipient reply arrives.
+ * Plays a gentle, executive chime when an email view, link click, reply, or bounce arrives.
  */
-export function playNotificationChime(kind: 'open' | 'click' | 'reply' = 'open'): void {
+export function playNotificationChime(
+  kind: 'open' | 'click' | 'reply' | 'bounce' | 'rate_limit' = 'open'
+): void {
   const ctx = getAudioContext();
   if (!ctx) return;
 
   try {
     const now = ctx.currentTime;
     const notes =
-      kind === 'reply'
-        ? [523.25, 659.25, 783.99, 1046.5]
-        : kind === 'click'
-          ? [587.33, 880.0, 1174.66]
-          : [659.25, 987.77];
+      kind === 'bounce' || kind === 'rate_limit'
+        ? [392.0, 311.13]
+        : kind === 'reply'
+          ? [523.25, 659.25, 783.99, 1046.5]
+          : kind === 'click'
+            ? [587.33, 880.0, 1174.66]
+            : [659.25, 987.77];
 
     notes.forEach((freq, idx) => {
       const osc = ctx.createOscillator();
@@ -40,7 +44,7 @@ export function playNotificationChime(kind: 'open' | 'click' | 'reply' = 'open')
 
       const start = now + idx * 0.085;
       gain.gain.setValueAtTime(0.0001, start);
-      gain.gain.exponentialRampToValueAtTime(0.11, start + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.1, start + 0.02);
       gain.gain.exponentialRampToValueAtTime(0.0001, start + 0.36);
 
       osc.connect(gain);

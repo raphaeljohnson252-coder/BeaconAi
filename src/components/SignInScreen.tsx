@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { motion } from 'motion/react';
 import { Moon, Sun } from 'lucide-react';
 import { signInWithGoogleBasic } from '../firebase';
 import { BrandLogo } from './BrandLogo';
@@ -32,15 +33,15 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
   }
 
   return (
-    <div className="min-h-screen flex flex-col bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100">
-      <header className="h-14 px-6 lg:px-10 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 flex items-center justify-between gap-8">
+    <div className="min-h-screen flex flex-col bg-[#F7F8FA] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 transition-colors duration-200">
+      <header className="h-14 px-6 lg:px-10 border-b border-slate-200/80 dark:border-slate-800/80 bg-white/90 dark:bg-[#0F1624]/90 backdrop-blur-md flex items-center justify-between gap-8">
         <BrandLogo size="md" />
 
         <button
           type="button"
           onClick={onToggleDark}
           aria-label="Toggle color theme"
-          className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/80 border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-700 rounded-md whitespace-nowrap shrink-0 cursor-pointer"
         >
           {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5 text-slate-600" />}
           {isDark ? 'Light mode' : 'Dark mode'}
@@ -48,41 +49,51 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
       </header>
 
       <main className="flex-1 flex items-center justify-center px-6 py-12">
-        <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-8 items-center">
-          <div className="lg:col-span-7 space-y-5">
-            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white text-balance">
-              Private email view, click &amp; reply tracking for your Muse AI workflow
+        <div className="max-w-4xl w-full grid grid-cols-1 lg:grid-cols-12 gap-10 items-center">
+          <motion.div
+            initial={{ opacity: 0, y: 12 }}
+            animate={{ opacity: 1, y: 0 }}
+            transition={{ duration: 0.35, ease: [0.16, 1, 0.3, 1] }}
+            className="lg:col-span-7 space-y-6"
+          >
+            <h1 className="text-3xl sm:text-4xl font-bold tracking-tight text-slate-900 dark:text-white text-balance leading-[1.14]">
+              Email delivery, open &amp; reply intelligence for your Muse AI outreach
             </h1>
             <p className="text-sm sm:text-base text-slate-600 dark:text-slate-300 leading-relaxed max-w-xl">
-              Every team member gets an isolated tracking dashboard, personal Muse AI API keys, live open and reply notifications, and a permanent self-view blocker.
+              Verify every message sent, catch 5.7.1 bounces and Gmail sending limits early, and monitor real-time opens and replies from an isolated team workspace.
             </p>
-            <div className="pt-2 grid grid-cols-1 sm:grid-cols-3 gap-5 border-t border-slate-200 dark:border-slate-800">
+            <div className="pt-5 grid grid-cols-1 sm:grid-cols-3 gap-5 border-t border-slate-200 dark:border-slate-800">
               <div>
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">Private workspaces</p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Your tracked recipients, views, and keys stay separate from teammates.
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Delivery &amp; bounce radar</p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  See immediately if a message sent, bounced, or hit Gmail&apos;s daily quota.
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">Live reply detection</p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Automatically alerts you when a client replies to any tracked email in Gmail.
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Stealth open tracking</p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Clean 2×2 PNG pixels engineered to pass strict Microsoft 365 filters.
                 </p>
               </div>
               <div>
-                <p className="text-xs font-semibold text-slate-900 dark:text-white">Self-view blocker</p>
-                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                  Block your own Sent opens so only genuine recipient views count.
+                <p className="text-xs font-semibold text-slate-900 dark:text-white">Private team workspaces</p>
+                <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                  Isolated recipients, personal Muse AI API keys, and self-view blocking.
                 </p>
               </div>
             </div>
-          </div>
+          </motion.div>
 
-          <div className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 sm:p-8 space-y-5">
+          <motion.div
+            initial={{ opacity: 0, y: 14, scale: 0.985 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            transition={{ duration: 0.38, delay: 0.06, ease: [0.16, 1, 0.3, 1] }}
+            className="lg:col-span-5 surface-card rounded-xl p-6 sm:p-8 space-y-5"
+          >
             <div>
               <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Sign in to your workspace</h2>
-              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-                Sign in with Google to access your private BeaconMail dashboard and live Gmail reply tracking.
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 leading-relaxed">
+                Sign in with Google to access your private BeaconMail dashboard and live Gmail delivery monitoring.
               </p>
             </div>
 
@@ -99,7 +110,7 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
               type="button"
               disabled={signingIn}
               onClick={handleGoogleSignIn}
-              className="w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 disabled:opacity-50 rounded-md shadow-xs transition-colors whitespace-nowrap cursor-pointer"
+              className="btn-press w-full inline-flex items-center justify-center gap-3 px-4 py-2.5 text-sm font-medium text-slate-800 dark:text-slate-100 bg-white dark:bg-slate-800 hover:bg-slate-50 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-600 disabled:opacity-50 rounded-lg shadow-xs whitespace-nowrap cursor-pointer"
             >
               <svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true" className="shrink-0">
                 <path
@@ -125,7 +136,7 @@ export function SignInScreen({ isDark, onToggleDark }: SignInScreenProps) {
             <p className="text-[11px] text-slate-500 dark:text-slate-400 leading-relaxed">
               Your tracking pixels and redirect links continue recording opens 24/7 even when you are signed out.
             </p>
-          </div>
+          </motion.div>
         </div>
       </main>
     </div>

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion, MotionConfig } from 'motion/react';
 import { onAuthStateChanged, signOut } from 'firebase/auth';
 import type { User } from 'firebase/auth';
 import { collection, doc, onSnapshot, query, where } from 'firebase/firestore';
 import {
+  AlertOctagon,
+  AlertTriangle,
   BarChart3,
   Check,
   Copy,
@@ -35,7 +38,14 @@ import {
   signInWithGoogleAndGmail,
   subscribeGmailAccessToken,
 } from './firebase';
-import type { ActivityItem, ApiKeySummary, AppConfig, EmailReply } from './types';
+import type {
+  ActivityItem,
+  ApiKeySummary,
+  AppConfig,
+  EmailDeliveryRecord,
+  EmailReply,
+  GmailQuotaStatus,
+} from './types';
 import {
   fetchServerInfo,
   registerSenderShield,
@@ -54,7 +64,7 @@ import {
   clearGmailMessageCache,
   fetchPixelFreeThreadMessages,
   GmailTokenExpiredError,
-  syncRepliesForTrackedEmails,
+  syncGmailDeliveryAndReplies,
 } from './lib/gmailReplies';
 import {
   assembleDashboardPayload,
@@ -139,6 +149,8 @@ function WorkspaceApp() {
 
   const [gmailToken, setGmailToken] = useState<string | null>(() => getGmailAccessToken());
   const [repliesByEmailId, setRepliesByEmailId] = useState<Record<string, EmailReply[]>>({});
+  const [deliveryByEmailId, setDeliveryByEmailId] = useState<Record<string, EmailDeliveryRecord>>({});
+  const [gmailQuota, setGmailQuota] = useState<GmailQuotaStatus | null>(null);
   const [syncingReplies, setSyncingReplies] = useState(false);
   const [connectingGmail, setConnectingGmail] = useState(false);
   const [gmailAccessHelpOpen, setGmailAccessHelpOpen] = useState(false);
@@ -264,6 +276,8 @@ function WorkspaceApp() {
         setEvents([]);
         setApiKeys([]);
         setRepliesByEmailId({});
+        setDeliveryByEmailId({});
+        setGmailQuota(null);
         setSelectedEmailId(null);
         setMuteUntil(0);
         clearGmailAccessToken();
@@ -490,19 +504,24 @@ function WorkspaceApp() {
 
   const syncRepliesNow = useCallback(async () => {
     if (!gmailToken || !user?.email) return;
-    if (allEmailDocsRef.current.length === 0) return;
     setSyncingReplies(true);
     try {
-      const matched = await syncRepliesForTrackedEmails(
+      const result = await syncGmailDeliveryAndReplies(
         gmailToken,
         user.email,
         allEmailDocsRef.current
       );
       setRepliesByEmailId((prev) => {
         const prevKey = JSON.stringify(prev);
-        const nextKey = JSON.stringify(matched);
-        return prevKey === nextKey ? prev : matched;
+        const nextKey = JSON.stringify(result.repliesByEmailId);
+        return prevKey === nextKey ? prev : result.repliesByEmailId;
       });
+      setDeliveryByEmailId((prev) => {
+        const prevKey = JSON.stringify(prev);
+        const nextKey = JSON.stringify(result.deliveryByEmailId);
+        return prevKey === nextKey ? prev : result.deliveryByEmailId;
+      });
+      setGmailQuota(result.quota);
     } catch (err) {
       if (err instanceof GmailTokenExpiredError) {
         clearGmailAccessToken();
@@ -512,7 +531,7 @@ function WorkspaceApp() {
     }
   }, [gmailToken, user?.email]);
 
-  // Poll Gmail for replies automatically every 30s whenever Gmail is connected in-session
+  // Poll Gmail for delivery, bounces, quota, and replies every 30s whenever Gmail is connected
   useEffect(() => {
     if (!gmailToken || !user?.email || loadingData) return;
     void syncRepliesNow();
@@ -571,11 +590,19 @@ function WorkspaceApp() {
   }, [detectedBaseUrl, profile]);
 
   const dashboardData = useMemo(
-    () => assembleDashboardPayload(allEmailDocs, events, appConfig, senderIpHashes, repliesByEmailId),
-    [allEmailDocs, events, appConfig, senderIpHashes, repliesByEmailId]
+    () =>
+      assembleDashboardPayload(
+        allEmailDocs,
+        events,
+        appConfig,
+        senderIpHashes,
+        repliesByEmailId,
+        deliveryByEmailId
+      ),
+    [allEmailDocs, events, appConfig, senderIpHashes, repliesByEmailId, deliveryByEmailId]
   );
 
-  // Trigger real-time chime + live toast when a brand-new open, click, or reply arrives
+  // Trigger real-time chime + live toast when a brand-new open, click, reply, or bounce arrives
   useEffect(() => {
     if (!user || loadingData) return;
     const incomingIds = new Set(dashboardData.recentActivity.map((a) => a.id));
@@ -591,11 +618,13 @@ function WorkspaceApp() {
     }
     if (unseenItems.length === 0) return;
 
-    // Never auto-discard real client replies during Sent-folder mute; only discard pixel opens
+    // Never auto-discard replies or bounces during Sent-folder mute; only discard pixel opens
     if (muteUntilRef.current > Date.now()) {
-      const repliesOnly = unseenItems.filter((item) => item.type === 'reply');
+      const nonPixelItems = unseenItems.filter(
+        (item) => item.type === 'reply' || item.type === 'bounce' || item.type === 'rate_limit'
+      );
       for (const item of unseenItems) {
-        if (item.type !== 'reply' && !item.isTest) {
+        if ((item.type === 'open' || item.type === 'click') && !item.isTest) {
           if (storageBackend === 'supabase') {
             void workspaceDeleteEvent(user, item.id)
               .then(() => refreshSupabaseWorkspace(user, true))
@@ -605,14 +634,18 @@ function WorkspaceApp() {
           }
         }
       }
-      if (repliesOnly.length > 0) {
-        showLiveAlert(repliesOnly[0]);
+      if (nonPixelItems.length > 0) {
+        showLiveAlert(nonPixelItems[0]);
       }
       return;
     }
 
-    // Prioritize reply notification if multiple arrived simultaneously
-    const priority = unseenItems.find((i) => i.type === 'reply') || unseenItems[0];
+    // Prioritize limit/bounce/reply alerts if multiple arrived simultaneously
+    const priority =
+      unseenItems.find((i) => i.type === 'rate_limit') ||
+      unseenItems.find((i) => i.type === 'bounce') ||
+      unseenItems.find((i) => i.type === 'reply') ||
+      unseenItems[0];
     showLiveAlert(priority);
   }, [dashboardData.recentActivity, loadingData, refreshSupabaseWorkspace, showLiveAlert, storageBackend, user]);
 
@@ -799,156 +832,226 @@ function WorkspaceApp() {
   );
 
   return (
-    <div className="min-h-screen flex bg-[#F8FAFC] dark:bg-[#0B1120] text-slate-900 dark:text-slate-100 transition-colors duration-150">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:flex-col lg:w-62 lg:fixed lg:inset-y-0 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800">
-        <div className="h-14 px-5 flex items-center border-b border-slate-200 dark:border-slate-800">
-          <button
-            type="button"
-            onClick={() => handleNavigate('overview')}
-            className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer focus:outline-none"
-            aria-label="BeaconMail home"
-          >
-            <BrandLogo size="md" />
-          </button>
-        </div>
-
-        <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Primary workspace navigation">
-          {NAV_ITEMS.map((item) => {
-            const Icon = item.icon;
-            const active = activeTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleNavigate(item.id)}
-                className={`w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active
-                    ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
-                    : 'text-slate-600 dark:text-slate-400 hover:bg-slate-50 dark:hover:bg-slate-800/70 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                <span className="inline-flex items-center gap-2.5">
-                  <Icon className="w-4 h-4 shrink-0" />
-                  {item.label}
-                </span>
-                {item.id === 'emails' && dashboardData.metrics.totalTracked > 0 && (
-                  <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                    {dashboardData.metrics.totalTracked}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </nav>
-
-        {SidebarPreferences}
-      </aside>
-
-      {/* Mobile Sidebar */}
-      {mobileMenuOpen && (
-        <div
-          className="fixed inset-0 z-40 lg:hidden bg-slate-950/50 backdrop-blur-[1px]"
-          onClick={() => setMobileMenuOpen(false)}
-        >
-          <aside
-            className="w-68 bg-white dark:bg-slate-900 h-full border-r border-slate-200 dark:border-slate-800 flex flex-col"
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+    <MotionConfig reducedMotion="user">
+      <div className="min-h-screen flex bg-[#F7F8FA] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 transition-colors duration-200">
+        {/* Desktop Sidebar */}
+        <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:fixed lg:inset-y-0 bg-white dark:bg-[#0F1624] border-r border-slate-200/90 dark:border-slate-800/90">
+          <div className="h-14 px-5 flex items-center border-b border-slate-200/80 dark:border-slate-800/80">
+            <button
+              type="button"
+              onClick={() => handleNavigate('overview')}
+              className="inline-flex items-center whitespace-nowrap shrink-0 cursor-pointer focus:outline-none"
+              aria-label="BeaconMail home"
+            >
               <BrandLogo size="md" />
-              <button
-                type="button"
-                onClick={() => setMobileMenuOpen(false)}
-                aria-label="Close navigation menu"
-                className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-            <nav className="flex-1 px-3 py-4 space-y-1">
-              {NAV_ITEMS.map((item) => {
-                const Icon = item.icon;
-                const active = activeTab === item.id;
-                return (
-                  <button
-                    key={item.id}
-                    type="button"
-                    onClick={() => handleNavigate(item.id)}
-                    className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-md whitespace-nowrap cursor-pointer ${
-                      active
-                        ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
-                        : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70'
-                    }`}
-                  >
+            </button>
+          </div>
+
+          <nav className="flex-1 px-3 py-4 space-y-1" aria-label="Primary workspace navigation">
+            {NAV_ITEMS.map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              const issueCount =
+                item.id === 'emails'
+                  ? dashboardData.metrics.bouncedEmails + dashboardData.metrics.rateLimitedEmails
+                  : 0;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleNavigate(item.id)}
+                  className={`relative w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'text-blue-700 dark:text-blue-400'
+                      : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="desktopSidebarActiveBg"
+                      transition={{ type: 'spring', stiffness: 440, damping: 34 }}
+                      className="absolute inset-0 bg-blue-50/90 dark:bg-blue-500/15 border border-blue-200/60 dark:border-blue-500/20 rounded-lg pointer-events-none"
+                    />
+                  )}
+                  <span className="relative z-10 inline-flex items-center gap-2.5">
                     <Icon className="w-4 h-4 shrink-0" />
                     {item.label}
+                  </span>
+                  {item.id === 'emails' && dashboardData.metrics.totalTracked > 0 && (
+                    <span className="relative z-10 inline-flex items-center gap-1.5 text-xs font-mono tabular-nums">
+                      {issueCount > 0 && (
+                        <span className="text-red-600 dark:text-red-400 font-semibold" title={`${issueCount} bounced`}>
+                          {issueCount}!
+                        </span>
+                      )}
+                      <span className="text-slate-400 dark:text-slate-500">
+                        {dashboardData.metrics.totalTracked}
+                      </span>
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          {SidebarPreferences}
+        </aside>
+
+        {/* Mobile Sidebar */}
+        <AnimatePresence>
+          {mobileMenuOpen && (
+            <motion.div
+              key="mobile-sidebar-backdrop"
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0 }}
+              transition={{ duration: 0.16 }}
+              className="fixed inset-0 z-40 lg:hidden bg-slate-950/50 backdrop-blur-[2px]"
+              onClick={() => setMobileMenuOpen(false)}
+            >
+              <motion.aside
+                key="mobile-sidebar-drawer"
+                initial={{ x: '-100%' }}
+                animate={{ x: 0 }}
+                exit={{ x: '-100%' }}
+                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                className="w-68 bg-white dark:bg-[#0F1624] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col shadow-xl"
+                onClick={(e) => e.stopPropagation()}
+              >
+                <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 dark:border-slate-800">
+                  <BrandLogo size="md" />
+                  <button
+                    type="button"
+                    onClick={() => setMobileMenuOpen(false)}
+                    aria-label="Close navigation menu"
+                    className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
                   </button>
-                );
-              })}
-            </nav>
-            {SidebarPreferences}
-          </aside>
-        </div>
-      )}
+                </div>
+                <nav className="flex-1 px-3 py-4 space-y-1">
+                  {NAV_ITEMS.map((item) => {
+                    const Icon = item.icon;
+                    const active = activeTab === item.id;
+                    return (
+                      <button
+                        key={item.id}
+                        type="button"
+                        onClick={() => handleNavigate(item.id)}
+                        className={`w-full flex items-center gap-2.5 px-3 py-2.5 text-sm font-medium rounded-lg whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'bg-blue-50 dark:bg-blue-500/15 text-blue-700 dark:text-blue-400'
+                            : 'text-slate-700 dark:text-slate-300 hover:bg-slate-50 dark:hover:bg-slate-800/70'
+                        }`}
+                      >
+                        <Icon className="w-4 h-4 shrink-0" />
+                        {item.label}
+                      </button>
+                    );
+                  })}
+                </nav>
+                {SidebarPreferences}
+              </motion.aside>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* Main Viewport */}
-      <div className="flex-1 lg:pl-62 flex flex-col min-w-0">
-        <header className="h-14 bg-white/95 dark:bg-slate-900/95 backdrop-blur-xs border-b border-slate-200 dark:border-slate-800 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 sticky top-0 z-30">
-          <div className="flex items-center gap-3 min-w-0">
-            <button
-              type="button"
-              onClick={() => setMobileMenuOpen(true)}
-              aria-label="Open navigation menu"
-              className="lg:hidden p-2 -ml-2 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
-            >
-              <Menu className="w-5 h-5" />
-            </button>
-            <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
-              <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap hidden sm:inline">
-                BeaconMail
-              </span>
-              <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">
-                /
-              </span>
-              <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeNavLabel}</h1>
-            </nav>
-          </div>
-
-          <div className="flex items-center gap-2.5 shrink-0">
-            {gmailToken ? (
+        {/* Main Viewport */}
+        <div className="flex-1 lg:pl-60 flex flex-col min-w-0">
+          <header className="h-14 bg-white/90 dark:bg-[#0F1624]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 sticky top-0 z-30">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
-                disabled={syncingReplies}
-                onClick={() => void syncRepliesNow()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => setMobileMenuOpen(true)}
+                aria-label="Open navigation menu"
+                className="lg:hidden p-2 -ml-2 text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white cursor-pointer"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin' : ''}`} />
-                <span className="hidden sm:inline">{syncingReplies ? 'Checking replies...' : 'Check Replies'}</span>
+                <Menu className="w-5 h-5" />
               </button>
-            ) : (
+              <nav aria-label="Breadcrumb" className="flex items-center gap-2 text-sm min-w-0">
+                <span className="text-slate-500 dark:text-slate-400 whitespace-nowrap hidden sm:inline">
+                  BeaconMail
+                </span>
+                <span className="text-slate-300 dark:text-slate-700 hidden sm:inline" aria-hidden="true">
+                  /
+                </span>
+                <h1 className="font-semibold text-slate-900 dark:text-slate-100 truncate">{activeNavLabel}</h1>
+              </nav>
+            </div>
+
+            <div className="flex items-center gap-2.5 shrink-0">
+              {gmailToken ? (
+                <button
+                  type="button"
+                  disabled={syncingReplies}
+                  onClick={() => void syncRepliesNow()}
+                  title="Sync Gmail delivery status, bounces, sending limits, and replies"
+                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800/90 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin text-blue-600 dark:text-blue-400' : ''}`} />
+                  <span className="hidden sm:inline">{syncingReplies ? 'Syncing Gmail...' : 'Sync Gmail'}</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  disabled={connectingGmail}
+                  onClick={() => void handleConnectGmail()}
+                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50/80 dark:bg-blue-500/15 border border-blue-200/80 dark:border-blue-700/60 hover:bg-blue-100/80 dark:hover:bg-blue-500/25 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  {connectingGmail ? 'Connecting...' : 'Connect Gmail'}
+                </button>
+              )}
               <button
                 type="button"
-                disabled={connectingGmail}
-                onClick={() => void handleConnectGmail()}
-                className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-violet-700 dark:text-violet-300 bg-violet-50 dark:bg-violet-500/15 border border-violet-200 dark:border-violet-700/70 hover:bg-violet-100 dark:hover:bg-violet-500/25 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => handleNavigate('create')}
+                className="btn-press inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
               >
-                <Mail className="w-3.5 h-3.5" />
-                {connectingGmail ? 'Connecting...' : 'Connect Gmail Replies'}
+                <Plus className="w-3.5 h-3.5" />
+                New Tracker
               </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleNavigate('create')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              New Tracker
-            </button>
-          </div>
-        </header>
+            </div>
+          </header>
 
-        <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+          <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-7xl w-full mx-auto">
+            {/* Live Gmail Sending-Limit Warning Banner */}
+            <AnimatePresence>
+              {gmailQuota?.limitWarningActive && (
+                <motion.div
+                  key="gmail-limit-alert"
+                  initial={{ opacity: 0, y: -8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -8 }}
+                  transition={{ duration: 0.2, ease: [0.16, 1, 0.3, 1] }}
+                  role="alert"
+                  className={`mb-5 rounded-xl border p-4 flex items-start justify-between gap-4 text-xs ${
+                    gmailQuota.recentLimitBounce
+                      ? 'bg-red-50 dark:bg-red-950/40 border-red-200 dark:border-red-900/70 text-red-950 dark:text-red-100'
+                      : 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-800/70 text-amber-950 dark:text-amber-100'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5">
+                    {gmailQuota.recentLimitBounce ? (
+                      <AlertOctagon className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+                    ) : (
+                      <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    )}
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">
+                        {gmailQuota.recentLimitBounce
+                          ? `Gmail sending limit hit (${gmailQuota.recentLimitBounce.smtpCode})`
+                          : `Approaching Gmail 24-hour sending limit (${gmailQuota.sentLast24h} / ${gmailQuota.dailyLimit})`}
+                      </p>
+                      <p className="opacity-90 leading-relaxed">
+                        {gmailQuota.recentLimitBounce
+                          ? `${gmailQuota.recentLimitBounce.reason}. You have sent ${gmailQuota.sentLast24h} emails in the last 24 hours (${gmailQuota.sentLast1h} in the last hour).`
+                          : `You have sent ${gmailQuota.sentLast24h} of ${gmailQuota.dailyLimit} emails in the past 24 hours (${gmailQuota.sentLast1h} in the last hour). Slow down batch sending to prevent temporary Gmail locks.`}
+                      </p>
+                    </div>
+                  </div>
+                </motion.div>
+              )}
+            </AnimatePresence>
           {runtimeError && (
             <div
               role="alert"
@@ -1051,232 +1154,261 @@ function WorkspaceApp() {
                 <div className="lg:col-span-5 h-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg animate-pulse" />
               </div>
             </div>
-          ) : (
-            <>
-              {activeTab === 'overview' && (
-                <OverviewView
-                  data={dashboardData}
-                  gmailConnected={Boolean(gmailToken)}
-                  syncingReplies={syncingReplies}
-                  onConnectGmail={handleConnectGmail}
-                  onSyncReplies={syncRepliesNow}
-                  onOpenSelfViewBlocker={() => setBlockerModalOpen(true)}
-                  onNavigate={handleNavigate}
-                  onSelectEmail={(id) => setSelectedEmailId(id)}
-                  onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
-                />
-              )}
-              {activeTab === 'emails' && (
-                <TrackedEmailsView
-                  emails={dashboardData.emails}
-                  campaigns={dashboardData.campaigns}
-                  onSelectEmail={(id) => setSelectedEmailId(id)}
-                  onNavigateCreate={() => handleNavigate('create')}
-                  onTestOpen={handleTestOpen}
-                  onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
-                />
-              )}
-              {activeTab === 'create' && (
-                <CreateTrackerView
-                  onCreateSingle={async (input) => {
-                    if (storageBackend === 'supabase') {
-                      const docRow = await workspaceCreateTracker(user, {
-                        ...input,
-                        ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
-                        connectorKeyHash: primaryActiveKeyHash,
-                      });
-                      await refreshSupabaseWorkspace(user, true);
-                      return computeSingleEmail(
-                        {
-                          id: docRow.id,
-                          token: docRow.token,
-                          recipient: docRow.recipient,
-                          recipientName: docRow.recipientName,
-                          subject: docRow.subject,
-                          campaign: docRow.campaign,
-                          notes: docRow.notes,
-                          source: docRow.source,
-                          createdAt: docRow.createdAt,
-                          opens: [],
-                          links: docRow.links.map((l) => ({ ...l, clicks: [] })),
-                        },
-                        appConfig.effectiveBaseUrl
-                      );
-                    }
-                    return createUserTracker(user.uid, input, appConfig, primaryActiveKeyHash);
-                  }}
-                  onCreateBatch={async (input) => {
-                    if (storageBackend === 'supabase') {
-                      const rows = await workspaceCreateBatchTrackers(user, {
-                        ...input,
-                        ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
-                        connectorKeyHash: primaryActiveKeyHash,
-                      });
-                      await refreshSupabaseWorkspace(user, true);
-                      return rows.map((docRow) =>
-                        computeSingleEmail(
-                          {
-                            id: docRow.id,
-                            token: docRow.token,
-                            recipient: docRow.recipient,
-                            recipientName: docRow.recipientName,
-                            subject: docRow.subject,
-                            campaign: docRow.campaign,
-                            notes: docRow.notes,
-                            source: docRow.source,
-                            createdAt: docRow.createdAt,
-                            opens: [],
-                            links: docRow.links.map((l) => ({ ...l, clicks: [] })),
-                          },
-                          appConfig.effectiveBaseUrl
-                        )
-                      );
-                    }
-                    return createBatchUserTrackers(user.uid, input, appConfig, primaryActiveKeyHash);
-                  }}
-                  onTestOpen={handleTestOpen}
-                  onOpenDetail={(id) => setSelectedEmailId(id)}
-                />
-              )}
-              {activeTab === 'muse' && (
-                <MuseConnectView
-                  config={appConfig}
-                  keys={apiKeys}
-                  onSaveConfig={async (cfg) => {
-                    if (storageBackend === 'supabase') {
-                      await workspaceSaveConfig(user, cfg);
-                      await refreshSupabaseWorkspace(user, true);
-                      return;
-                    }
-                    await saveUserConfig(user.uid, cfg);
-                  }}
-                  onGenerateKey={async (name) => {
-                    if (storageBackend === 'supabase') {
-                      const created = await workspaceGenerateKey(user, name);
-                      await refreshSupabaseWorkspace(user, true);
-                      return created;
-                    }
-                    return generateUserConnectorKey(user.uid, name, dashboardData);
-                  }}
-                  onRevokeKey={async (keyHash) => {
-                    if (storageBackend === 'supabase') {
-                      await workspaceRevokeKey(user, keyHash);
-                      await refreshSupabaseWorkspace(user, true);
-                      return;
-                    }
-                    await revokeUserConnectorKey(keyHash);
-                  }}
-                />
-              )}
-              {activeTab === 'links' && (
-                <LinksAnalyticsView
-                  emails={dashboardData.emails}
-                  onSelectEmail={(id) => setSelectedEmailId(id)}
-                  onNavigateCreate={() => handleNavigate('create')}
-                />
-              )}
-            </>
-          )}
-        </main>
-      </div>
-
-      {/* Live New View / Click / Reply Toast */}
-      {liveToast && (
-        <div
-          role="status"
-          aria-live="polite"
-          className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded-lg shadow-lg p-4 flex items-start gap-3"
-        >
-          <div className="mt-0.5 shrink-0">
-            {liveToast.type === 'reply' ? (
-              <CornerUpLeft className="w-4 h-4 text-violet-700 dark:text-violet-400" />
-            ) : liveToast.type === 'click' ? (
-              <MousePointerClick className="w-4 h-4 text-blue-700 dark:text-blue-400" />
             ) : (
-              <Eye className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+              <AnimatePresence mode="wait" initial={false}>
+                <motion.div
+                  key={activeTab}
+                  initial={{ opacity: 0, y: 8 }}
+                  animate={{ opacity: 1, y: 0 }}
+                  exit={{ opacity: 0, y: -4 }}
+                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                >
+                  {activeTab === 'overview' && (
+                    <OverviewView
+                      data={dashboardData}
+                      gmailConnected={Boolean(gmailToken)}
+                      gmailQuota={gmailQuota}
+                      syncingReplies={syncingReplies}
+                      onConnectGmail={handleConnectGmail}
+                      onSyncReplies={syncRepliesNow}
+                      onOpenSelfViewBlocker={() => setBlockerModalOpen(true)}
+                      onNavigate={handleNavigate}
+                      onSelectEmail={(id) => setSelectedEmailId(id)}
+                      onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
+                    />
+                  )}
+                  {activeTab === 'emails' && (
+                    <TrackedEmailsView
+                      emails={dashboardData.emails}
+                      campaigns={dashboardData.campaigns}
+                      gmailConnected={Boolean(gmailToken)}
+                      onConnectGmail={handleConnectGmail}
+                      onSelectEmail={(id) => setSelectedEmailId(id)}
+                      onNavigateCreate={() => handleNavigate('create')}
+                      onTestOpen={handleTestOpen}
+                      onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
+                    />
+                  )}
+                  {activeTab === 'create' && (
+                    <CreateTrackerView
+                      onCreateSingle={async (input) => {
+                        if (storageBackend === 'supabase') {
+                          const docRow = await workspaceCreateTracker(user, {
+                            ...input,
+                            ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
+                            connectorKeyHash: primaryActiveKeyHash,
+                          });
+                          await refreshSupabaseWorkspace(user, true);
+                          return computeSingleEmail(
+                            {
+                              id: docRow.id,
+                              token: docRow.token,
+                              recipient: docRow.recipient,
+                              recipientName: docRow.recipientName,
+                              subject: docRow.subject,
+                              campaign: docRow.campaign,
+                              notes: docRow.notes,
+                              source: docRow.source,
+                              createdAt: docRow.createdAt,
+                              opens: [],
+                              links: docRow.links.map((l) => ({ ...l, clicks: [] })),
+                            },
+                            appConfig.effectiveBaseUrl
+                          );
+                        }
+                        return createUserTracker(user.uid, input, appConfig, primaryActiveKeyHash);
+                      }}
+                      onCreateBatch={async (input) => {
+                        if (storageBackend === 'supabase') {
+                          const rows = await workspaceCreateBatchTrackers(user, {
+                            ...input,
+                            ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
+                            connectorKeyHash: primaryActiveKeyHash,
+                          });
+                          await refreshSupabaseWorkspace(user, true);
+                          return rows.map((docRow) =>
+                            computeSingleEmail(
+                              {
+                                id: docRow.id,
+                                token: docRow.token,
+                                recipient: docRow.recipient,
+                                recipientName: docRow.recipientName,
+                                subject: docRow.subject,
+                                campaign: docRow.campaign,
+                                notes: docRow.notes,
+                                source: docRow.source,
+                                createdAt: docRow.createdAt,
+                                opens: [],
+                                links: docRow.links.map((l) => ({ ...l, clicks: [] })),
+                              },
+                              appConfig.effectiveBaseUrl
+                            )
+                          );
+                        }
+                        return createBatchUserTrackers(user.uid, input, appConfig, primaryActiveKeyHash);
+                      }}
+                      onTestOpen={handleTestOpen}
+                      onOpenDetail={(id) => setSelectedEmailId(id)}
+                    />
+                  )}
+                  {activeTab === 'muse' && (
+                    <MuseConnectView
+                      config={appConfig}
+                      keys={apiKeys}
+                      onSaveConfig={async (cfg) => {
+                        if (storageBackend === 'supabase') {
+                          await workspaceSaveConfig(user, cfg);
+                          await refreshSupabaseWorkspace(user, true);
+                          return;
+                        }
+                        await saveUserConfig(user.uid, cfg);
+                      }}
+                      onGenerateKey={async (name) => {
+                        if (storageBackend === 'supabase') {
+                          const created = await workspaceGenerateKey(user, name);
+                          await refreshSupabaseWorkspace(user, true);
+                          return created;
+                        }
+                        return generateUserConnectorKey(user.uid, name, dashboardData);
+                      }}
+                      onRevokeKey={async (keyHash) => {
+                        if (storageBackend === 'supabase') {
+                          await workspaceRevokeKey(user, keyHash);
+                          await refreshSupabaseWorkspace(user, true);
+                          return;
+                        }
+                        await revokeUserConnectorKey(keyHash);
+                      }}
+                    />
+                  )}
+                  {activeTab === 'links' && (
+                    <LinksAnalyticsView
+                      emails={dashboardData.emails}
+                      onSelectEmail={(id) => setSelectedEmailId(id)}
+                      onNavigateCreate={() => handleNavigate('create')}
+                    />
+                  )}
+                </motion.div>
+              </AnimatePresence>
             )}
-          </div>
-          <div className="flex-1 min-w-0">
-            <button
-              type="button"
-              onClick={() => {
-                setSelectedEmailId(liveToast.emailId);
-                setLiveToast(null);
-              }}
-              className="w-full text-left cursor-pointer"
+          </main>
+        </div>
+
+        {/* Live Animated Event Toast */}
+        <AnimatePresence>
+          {liveToast && (
+            <motion.div
+              key={liveToast.id}
+              initial={{ opacity: 0, y: 18, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.96 }}
+              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              role="status"
+              aria-live="polite"
+              className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-4 flex items-start gap-3"
             >
-              <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
-                {liveToast.type === 'reply'
-                  ? 'New email reply'
-                  : liveToast.type === 'click'
-                    ? 'New link click'
-                    : 'New email view'}
-              </p>
-              <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300 truncate">
-                {liveToast.type === 'reply'
-                  ? `${liveToast.replyFrom || liveToast.recipient} · ${liveToast.subject}`
-                  : `${liveToast.recipient} · ${liveToast.subject}`}
-              </p>
-              <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
-                {liveToast.type === 'reply' && liveToast.replySnippet
-                  ? `“${liveToast.replySnippet}”`
-                  : `${liveToast.client} · Click to inspect`}
-              </p>
-            </button>
-            {liveToast.type !== 'reply' && (
-              <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+              <div className="mt-0.5 shrink-0">
+                {liveToast.type === 'rate_limit' ? (
+                  <AlertOctagon className="w-4 h-4 text-red-600 dark:text-red-400" />
+                ) : liveToast.type === 'bounce' ? (
+                  <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400" />
+                ) : liveToast.type === 'reply' ? (
+                  <CornerUpLeft className="w-4 h-4 text-violet-700 dark:text-violet-400" />
+                ) : liveToast.type === 'click' ? (
+                  <MousePointerClick className="w-4 h-4 text-blue-700 dark:text-blue-400" />
+                ) : (
+                  <Eye className="w-4 h-4 text-emerald-700 dark:text-emerald-400" />
+                )}
+              </div>
+              <div className="flex-1 min-w-0">
                 <button
                   type="button"
                   onClick={() => {
-                    const evId = liveToast.id;
+                    setSelectedEmailId(liveToast.emailId);
                     setLiveToast(null);
-                    void handleDismissEvent(evId).catch(() => {});
                   }}
-                  className="text-[11px] font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
+                  className="w-full text-left cursor-pointer"
                 >
-                  That was me (ignore view)
+                  <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                    {liveToast.type === 'rate_limit'
+                      ? 'Gmail sending limit reached'
+                      : liveToast.type === 'bounce'
+                        ? `Email bounced (${liveToast.bounceCode || 'DSN'})`
+                        : liveToast.type === 'reply'
+                          ? 'New email reply'
+                          : liveToast.type === 'click'
+                            ? 'New link click'
+                            : 'New email view'}
+                  </p>
+                  <p className="mt-0.5 text-xs text-slate-700 dark:text-slate-300 truncate">
+                    {liveToast.type === 'reply'
+                      ? `${liveToast.replyFrom || liveToast.recipient} · ${liveToast.subject}`
+                      : `${liveToast.recipient} · ${liveToast.subject}`}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400 truncate">
+                    {liveToast.type === 'bounce' || liveToast.type === 'rate_limit'
+                      ? liveToast.bounceReason || 'Click to view bounce details'
+                      : liveToast.type === 'reply' && liveToast.replySnippet
+                        ? `“${liveToast.replySnippet}”`
+                        : `${liveToast.client} · Click to inspect`}
+                  </p>
                 </button>
+                {(liveToast.type === 'open' || liveToast.type === 'click') && (
+                  <div className="mt-2 pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const evId = liveToast.id;
+                        setLiveToast(null);
+                        void handleDismissEvent(evId).catch(() => {});
+                      }}
+                      className="text-[11px] font-medium text-red-700 dark:text-red-400 hover:text-red-800 dark:hover:text-red-300 cursor-pointer"
+                    >
+                      That was me (ignore view)
+                    </button>
+                  </div>
+                )}
               </div>
-            )}
-          </div>
-          <button
-            type="button"
-            onClick={() => setLiveToast(null)}
-            aria-label="Dismiss notification"
-            className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 cursor-pointer"
-          >
-            <X className="w-3.5 h-3.5" />
-          </button>
-        </div>
-      )}
+              <button
+                type="button"
+                onClick={() => setLiveToast(null)}
+                aria-label="Dismiss notification"
+                className="p-1 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 shrink-0 cursor-pointer"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </motion.div>
+          )}
+        </AnimatePresence>
 
-      {/* Permanent Self-View Blocker Modal */}
-      <SelfViewBlockerModal
-        open={blockerModalOpen}
-        onClose={() => setBlockerModalOpen(false)}
-        effectiveBaseUrl={appConfig.effectiveBaseUrl}
-        muteRemainingSec={muteRemainingSec}
-        onToggleMute={() => {
-          if (muteRemainingSec > 0) {
-            setMuteUntil(0);
-          } else {
-            setMuteUntil(Date.now() + 2 * 60 * 1000);
-          }
-        }}
-      />
+        {/* Permanent Self-View Blocker Modal */}
+        <SelfViewBlockerModal
+          open={blockerModalOpen}
+          onClose={() => setBlockerModalOpen(false)}
+          effectiveBaseUrl={appConfig.effectiveBaseUrl}
+          muteRemainingSec={muteRemainingSec}
+          onToggleMute={() => {
+            if (muteRemainingSec > 0) {
+              setMuteUntil(0);
+            } else {
+              setMuteUntil(Date.now() + 2 * 60 * 1000);
+            }
+          }}
+        />
 
-      {/* Email Inspection Drawer */}
-      <EmailDetailDrawer
-        email={selectedEmail}
-        gmailConnected={Boolean(gmailToken)}
-        onConnectGmail={handleConnectGmail}
-        onLoadThread={handleLoadThread}
-        onClose={() => setSelectedEmailId(null)}
-        onTestOpen={handleTestOpen}
-        onDelete={handleDeleteEmail}
-        onDismissEvent={handleDismissEvent}
-      />
-    </div>
+        {/* Email Inspection Drawer */}
+        <EmailDetailDrawer
+          email={selectedEmail}
+          gmailConnected={Boolean(gmailToken)}
+          onConnectGmail={handleConnectGmail}
+          onLoadThread={handleLoadThread}
+          onClose={() => setSelectedEmailId(null)}
+          onTestOpen={handleTestOpen}
+          onDelete={handleDeleteEmail}
+          onDismissEvent={handleDismissEvent}
+        />
+      </div>
+    </MotionConfig>
   );
 }
 

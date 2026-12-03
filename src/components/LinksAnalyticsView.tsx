@@ -48,7 +48,7 @@ export function LinksAnalyticsView({
         </p>
       </div>
 
-      <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+      <div className="surface-card rounded-xl overflow-hidden">
         {rows.length === 0 ? (
           <div className="px-6 py-16 text-center">
             <MousePointerClick className="w-8 h-8 text-slate-300 dark:text-slate-600 mx-auto" />

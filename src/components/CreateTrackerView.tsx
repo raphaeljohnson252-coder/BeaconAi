@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { motion } from 'motion/react';
 import { Check, Copy, Download, Plus, Trash2, Zap } from 'lucide-react';
 import type { TrackedEmailComputed } from '../types';
 import { copyToClipboard } from '../lib/format';
@@ -203,43 +204,47 @@ export function CreateTrackerView({
         <div
           role="group"
           aria-label="Creation mode"
-          className="inline-flex items-center p-1 bg-slate-100 dark:bg-slate-800 rounded-md self-start"
+          className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg self-start"
         >
-          <button
-            type="button"
-            onClick={() => {
-              setMode('single');
-              setError(null);
-            }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              mode === 'single'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Single Email
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setMode('batch');
-              setError(null);
-            }}
-            className={`px-3 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-              mode === 'batch'
-                ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-            }`}
-          >
-            Batch Campaign (CSV)
-          </button>
+          {(
+            [
+              { id: 'single', label: 'Single Email' },
+              { id: 'batch', label: 'Batch Campaign (CSV)' },
+            ] as const
+          ).map((item) => {
+            const active = mode === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => {
+                  setMode(item.id);
+                  setError(null);
+                }}
+                className={`relative px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  active
+                    ? 'text-slate-900 dark:text-white'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {active && (
+                  <motion.span
+                    layoutId="createModeActiveBg"
+                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                    className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                  />
+                )}
+                <span className="relative z-10">{item.label}</span>
+              </button>
+            );
+          })}
         </div>
       </div>
 
       {error && (
         <div
           role="alert"
-          className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 rounded-md px-4 py-3 text-xs font-medium text-red-800 dark:text-red-300"
+          className="bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900/70 rounded-lg px-4 py-3 text-xs font-medium text-red-800 dark:text-red-300"
         >
           {error}
         </div>
@@ -249,7 +254,7 @@ export function CreateTrackerView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleCreateSingle}
-            className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5"
+            className="lg:col-span-6 surface-card rounded-xl p-6 space-y-5"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -387,7 +392,7 @@ export function CreateTrackerView({
             </div>
           </form>
 
-          <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
+          <div className="lg:col-span-6 surface-card rounded-xl p-6">
             {!createdSingle ? (
               <div className="py-12 text-center">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
@@ -527,7 +532,7 @@ export function CreateTrackerView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleCreateBatch}
-            className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-4"
+            className="lg:col-span-6 surface-card rounded-xl p-6 space-y-4"
           >
             <div>
               <label htmlFor="batchRecipients" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -614,7 +619,7 @@ export function CreateTrackerView({
             </div>
           </form>
 
-          <div className="lg:col-span-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
+          <div className="lg:col-span-6 surface-card rounded-xl p-6">
             {!createdBatch ? (
               <div className="py-12 text-center">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">

@@ -1,8 +1,14 @@
-import type { EmailReply } from '../types';
+import type {
+  BounceCategory,
+  EmailBounceInfo,
+  EmailDeliveryRecord,
+  EmailReply,
+  GmailQuotaStatus,
+} from '../types';
 import type { StoredEmailDoc } from './firestoreStore';
 
 export class GmailTokenExpiredError extends Error {
-  constructor(message = 'Gmail session expired. Reconnect Gmail to continue tracking replies.') {
+  constructor(message = 'Gmail session expired. Reconnect Gmail to continue tracking delivery and replies.') {
     super(message);
     this.name = 'GmailTokenExpiredError';
   }
@@ -18,7 +24,13 @@ export interface PixelFreeThreadMessage {
   bodyText: string;
 }
 
-interface CachedMessageMeta {
+export interface GmailSyncResult {
+  repliesByEmailId: Record<string, EmailReply[]>;
+  deliveryByEmailId: Record<string, EmailDeliveryRecord>;
+  quota: GmailQuotaStatus;
+}
+
+interface CachedIncomingMeta {
   id: string;
   threadId: string;
   fromEmail: string;
@@ -29,11 +41,37 @@ interface CachedMessageMeta {
   timestampMs: number;
 }
 
-// In-memory metadata cache so 30s polls only fetch brand-new incoming Gmail message IDs
-const messageMetaCache = new Map<string, CachedMessageMeta>();
+interface CachedSentMeta {
+  id: string;
+  threadId: string;
+  toEmails: string[];
+  subject: string;
+  timestamp: string;
+  timestampMs: number;
+}
+
+interface CachedBounceMeta {
+  id: string;
+  threadId: string;
+  subject: string;
+  failedRecipients: string[];
+  smtpCode: string;
+  category: BounceCategory;
+  reason: string;
+  snippet: string;
+  timestamp: string;
+  timestampMs: number;
+}
+
+// In-memory caches so 30s polls only inspect brand-new Gmail message IDs
+const incomingMetaCache = new Map<string, CachedIncomingMeta>();
+const sentMetaCache = new Map<string, CachedSentMeta>();
+const bounceMetaCache = new Map<string, CachedBounceMeta>();
 
 export function clearGmailMessageCache(): void {
-  messageMetaCache.clear();
+  incomingMetaCache.clear();
+  sentMetaCache.clear();
+  bounceMetaCache.clear();
 }
 
 function parseFromHeader(raw: string): { email: string; name: string } {
@@ -43,9 +81,15 @@ function parseFromHeader(raw: string): { email: string; name: string } {
   return { email, name: namePart || email };
 }
 
+function extractAllEmails(raw: string): string[] {
+  if (!raw) return [];
+  const matches = raw.match(/[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}/g) || [];
+  return Array.from(new Set(matches.map((m) => m.toLowerCase())));
+}
+
 function normalizeSubject(subject: string): string {
   return subject
-    .replace(/^(\s*(re|fwd|fw)\s*:\s*)+/gi, '')
+    .replace(/^(\s*(re|fwd|fw|delivery status notification\s*\(failure\)|undeliverable)\s*:\s*)+/gi, '')
     .replace(/\s+/g, ' ')
     .trim()
     .toLowerCase();
@@ -82,15 +126,23 @@ interface GmailPayloadPart {
 
 function extractPlainTextFromPayload(payload: GmailPayloadPart | undefined): string {
   if (!payload) return '';
-  if (payload.mimeType === 'text/plain' && payload.body?.data) {
+  if (
+    (payload.mimeType === 'text/plain' ||
+      payload.mimeType === 'message/delivery-status' ||
+      payload.mimeType === 'text/rfc822-headers') &&
+    payload.body?.data
+  ) {
     return decodeBase64Url(payload.body.data).trim();
   }
   if (Array.isArray(payload.parts)) {
+    const chunks: string[] = [];
     for (const part of payload.parts) {
       const plain = extractPlainTextFromPayload(part);
-      if (plain) return plain;
+      if (plain) chunks.push(plain);
     }
-    // Fallback: strip HTML tags cleanly (never renders <img> pixels!)
+    if (chunks.length > 0) return chunks.join('\n\n');
+
+    // Fallback: strip HTML tags cleanly (never loads <img> pixels!)
     for (const part of payload.parts) {
       if (part.mimeType === 'text/html' && part.body?.data) {
         const html = decodeBase64Url(part.body.data);
@@ -121,6 +173,86 @@ function extractPlainTextFromPayload(payload: GmailPayloadPart | undefined): str
   return '';
 }
 
+function classifyBounce(bodyText: string, snippet: string): {
+  smtpCode: string;
+  category: BounceCategory;
+  reason: string;
+} {
+  const combined = `${snippet}\n${bodyText}`;
+  const lower = combined.toLowerCase();
+
+  // Extract enhanced SMTP code (e.g. 5.7.1, 5.1.1, 5.4.5, 4.2.1) or 3-digit code (550, 421)
+  const enhancedMatch = combined.match(/\b([45]\.\d+\.\d+)\b/);
+  const basicCodeMatch = combined.match(/\b(550|552|553|554|421|450|451|452)\b/);
+  const smtpCode = enhancedMatch?.[1] || basicCodeMatch?.[1] || '';
+
+  if (
+    lower.includes('reached a limit for sending mail') ||
+    lower.includes('daily user sending quota') ||
+    lower.includes('daily sending quota') ||
+    lower.includes('sending limit') ||
+    lower.includes('user rate limit') ||
+    lower.includes('too many messages') ||
+    smtpCode === '5.4.5' ||
+    smtpCode === '4.2.1' ||
+    smtpCode === '4.7.0'
+  ) {
+    return {
+      smtpCode: smtpCode || '5.4.5',
+      category: 'rate_limit',
+      reason: 'Gmail sending limit reached — pause outreach until your 24-hour quota resets',
+    };
+  }
+
+  if (
+    lower.includes('message blocked') ||
+    lower.includes('classified as spam') ||
+    lower.includes('message rejected') ||
+    lower.includes('blocked by') ||
+    lower.includes('spam filter') ||
+    lower.includes('policy') ||
+    smtpCode === '5.7.1' ||
+    smtpCode === '5.7.26'
+  ) {
+    return {
+      smtpCode: smtpCode || '5.7.1',
+      category: 'blocked',
+      reason: 'Message blocked by recipient spam or security filter',
+    };
+  }
+
+  if (
+    lower.includes('address not found') ||
+    lower.includes('user unknown') ||
+    lower.includes('does not exist') ||
+    lower.includes('no such user') ||
+    lower.includes('mailbox unavailable') ||
+    lower.includes('domain not found') ||
+    smtpCode === '5.1.1' ||
+    smtpCode === '5.1.2'
+  ) {
+    return {
+      smtpCode: smtpCode || '5.1.1',
+      category: 'invalid_address',
+      reason: 'Recipient email address does not exist or could not be found',
+    };
+  }
+
+  if (lower.includes('mailbox full') || lower.includes('over quota') || smtpCode === '5.2.2') {
+    return {
+      smtpCode: smtpCode || '5.2.2',
+      category: 'bounced',
+      reason: 'Recipient mailbox is full',
+    };
+  }
+
+  return {
+    smtpCode: smtpCode || '550',
+    category: 'bounced',
+    reason: 'Delivery failed — server returned a bounce notice',
+  };
+}
+
 async function gmailFetch<T>(accessToken: string, path: string): Promise<T> {
   const res = await fetch(`https://gmail.googleapis.com/gmail/v1/users/me/${path}`, {
     headers: {
@@ -133,7 +265,7 @@ async function gmailFetch<T>(accessToken: string, path: string): Promise<T> {
   }
   if (res.status === 403) {
     throw new GmailTokenExpiredError(
-      'Gmail read permission was not granted. Click "Connect Gmail Replies" and allow Gmail read access.'
+      'Gmail read permission was not granted. Click "Connect Gmail" and allow Gmail read access.'
     );
   }
   if (!res.ok) {
@@ -143,30 +275,53 @@ async function gmailFetch<T>(accessToken: string, path: string): Promise<T> {
 }
 
 /**
- * Polls recent incoming Gmail messages (excluding user's own sent messages) and matches replies
- * to tracked BeaconMail emails by recipient address, normalized subject, and timestamp.
+ * Unified Gmail sync:
+ * 1. Matches incoming recipient replies (-from:me)
+ * 2. Verifies whether each tracked email actually appears in Gmail SENT
+ * 3. Detects bounces, 5.7.1 spam blocks, and Gmail sending-limit notices from mailer-daemon / postmaster
+ * 4. Computes rolling 24h & 1h sending volume against Gmail daily limits
  */
-export async function syncRepliesForTrackedEmails(
+export async function syncGmailDeliveryAndReplies(
   accessToken: string,
   userEmail: string,
   trackedEmails: StoredEmailDoc[]
-): Promise<Record<string, EmailReply[]>> {
-  if (trackedEmails.length === 0) return {};
-
+): Promise<GmailSyncResult> {
   const myEmailLower = userEmail.trim().toLowerCase();
+  const isFreeGmail = myEmailLower.endsWith('@gmail.com') || myEmailLower.endsWith('@googlemail.com');
+  const dailyLimit = isFreeGmail ? 500 : 2000;
 
-  // Fetch recent incoming messages from the last 60 days (excludes messages sent by user)
-  const listData = await gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
-    accessToken,
-    `messages?maxResults=60&q=${encodeURIComponent('-from:me newer_than:60d')}`
-  );
+  // Run the 4 lightweight list queries in parallel
+  const [incomingList, sentRecentList, bounceList, sent24hList, sent1hList] = await Promise.all([
+    gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
+      accessToken,
+      `messages?maxResults=60&q=${encodeURIComponent('-from:me -from:mailer-daemon -from:postmaster newer_than:60d')}`
+    ),
+    gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
+      accessToken,
+      `messages?maxResults=120&q=${encodeURIComponent('in:sent newer_than:60d')}`
+    ),
+    gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
+      accessToken,
+      `messages?maxResults=50&q=${encodeURIComponent('(from:mailer-daemon OR from:postmaster OR subject:"Delivery Status Notification" OR subject:"Undeliverable") newer_than:60d')}`
+    ),
+    gmailFetch<{ messages?: Array<{ id: string }>; resultSizeEstimate?: number }>(
+      accessToken,
+      `messages?maxResults=500&q=${encodeURIComponent('in:sent newer_than:1d')}`
+    ),
+    gmailFetch<{ messages?: Array<{ id: string }> }>(
+      accessToken,
+      `messages?maxResults=200&q=${encodeURIComponent('in:sent newer_than:1h')}`
+    ),
+  ]);
 
-  const ids = (listData.messages || []).map((m) => m.id);
-  const uncachedIds = ids.filter((id) => !messageMetaCache.has(id));
+  const incomingIds = (incomingList.messages || []).map((m) => m.id);
+  const sentIds = (sentRecentList.messages || []).map((m) => m.id);
+  const bounceIds = (bounceList.messages || []).map((m) => m.id);
 
-  // Fetch metadata in small parallel batches of 10
-  for (let i = 0; i < uncachedIds.length; i += 10) {
-    const batch = uncachedIds.slice(i, i + 10);
+  // 1. Hydrate uncached incoming replies metadata
+  const uncachedIncoming = incomingIds.filter((id) => !incomingMetaCache.has(id));
+  for (let i = 0; i < uncachedIncoming.length; i += 10) {
+    const batch = uncachedIncoming.slice(i, i + 10);
     await Promise.all(
       batch.map(async (id) => {
         try {
@@ -189,7 +344,7 @@ export async function syncRepliesForTrackedEmails(
           const subject = getHeader('Subject') || '(No subject)';
           const internalMs = Number(msg.internalDate) || Date.parse(getHeader('Date')) || Date.now();
 
-          messageMetaCache.set(id, {
+          incomingMetaCache.set(id, {
             id: msg.id,
             threadId: msg.threadId,
             fromEmail: from.email,
@@ -206,7 +361,101 @@ export async function syncRepliesForTrackedEmails(
     );
   }
 
-  // Group tracked emails by lowercase recipient email for O(1) lookup
+  // 2. Hydrate uncached Sent messages metadata (To + Subject + Date)
+  const uncachedSent = sentIds.filter((id) => !sentMetaCache.has(id));
+  for (let i = 0; i < uncachedSent.length; i += 12) {
+    const batch = uncachedSent.slice(i, i + 12);
+    await Promise.all(
+      batch.map(async (id) => {
+        try {
+          const msg = await gmailFetch<{
+            id: string;
+            threadId: string;
+            internalDate?: string;
+            payload?: { headers?: Array<{ name: string; value: string }> };
+          }>(
+            accessToken,
+            `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Date`
+          );
+
+          const headers = msg.payload?.headers || [];
+          const getHeader = (n: string) =>
+            headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
+
+          const toEmails = extractAllEmails(`${getHeader('To')} ${getHeader('Cc')}`);
+          const subject = getHeader('Subject') || '';
+          const internalMs = Number(msg.internalDate) || Date.parse(getHeader('Date')) || Date.now();
+
+          sentMetaCache.set(id, {
+            id: msg.id,
+            threadId: msg.threadId,
+            toEmails,
+            subject,
+            timestamp: new Date(internalMs).toISOString(),
+            timestampMs: internalMs,
+          });
+        } catch (err) {
+          if (err instanceof GmailTokenExpiredError) throw err;
+        }
+      })
+    );
+  }
+
+  // 3. Hydrate uncached Bounce / Delivery Status Notification messages (full body for SMTP codes)
+  const uncachedBounces = bounceIds.filter((id) => !bounceMetaCache.has(id));
+  for (let i = 0; i < uncachedBounces.length; i += 8) {
+    const batch = uncachedBounces.slice(i, i + 8);
+    await Promise.all(
+      batch.map(async (id) => {
+        try {
+          const msg = await gmailFetch<{
+            id: string;
+            threadId: string;
+            snippet?: string;
+            internalDate?: string;
+            payload?: GmailPayloadPart & { headers?: Array<{ name: string; value: string }> };
+          }>(accessToken, `messages/${encodeURIComponent(id)}?format=full`);
+
+          const headers = msg.payload?.headers || [];
+          const getHeader = (n: string) =>
+            headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
+
+          const subject = getHeader('Subject') || 'Delivery Status Notification';
+          const failedHeader = getHeader('X-Failed-Recipients');
+          const snippet = decodeHtmlEntities(msg.snippet || '').trim();
+          const bodyText = extractPlainTextFromPayload(msg.payload);
+          const internalMs = Number(msg.internalDate) || Date.parse(getHeader('Date')) || Date.now();
+
+          const candidateEmails = extractAllEmails(`${failedHeader}\n${snippet}\n${bodyText}`).filter(
+            (addr) =>
+              addr !== myEmailLower &&
+              !addr.startsWith('mailer-daemon@') &&
+              !addr.startsWith('postmaster@') &&
+              !addr.endsWith('@googlemail.com')
+          );
+
+          const classified = classifyBounce(bodyText, snippet);
+
+          bounceMetaCache.set(id, {
+            id: msg.id,
+            threadId: msg.threadId,
+            subject,
+            failedRecipients: candidateEmails,
+            smtpCode: classified.smtpCode,
+            category: classified.category,
+            reason: classified.reason,
+            snippet: snippet.slice(0, 260),
+            timestamp: new Date(internalMs).toISOString(),
+            timestampMs: internalMs,
+          });
+        } catch (err) {
+          if (err instanceof GmailTokenExpiredError) throw err;
+        }
+      })
+    );
+  }
+
+  // Group tracked emails by lowercase recipient email
   const trackedByRecipient = new Map<string, StoredEmailDoc[]>();
   for (const em of trackedEmails) {
     const recipientEmail = parseFromHeader(em.recipient).email;
@@ -216,10 +465,22 @@ export async function syncRepliesForTrackedEmails(
     trackedByRecipient.set(recipientEmail, list);
   }
 
-  const repliesByEmailId: Record<string, EmailReply[]> = {};
+  // Index sent messages by recipient email
+  const sentByRecipient = new Map<string, CachedSentMeta[]>();
+  for (const id of sentIds) {
+    const s = sentMetaCache.get(id);
+    if (!s) continue;
+    for (const addr of s.toEmails) {
+      const list = sentByRecipient.get(addr) || [];
+      list.push(s);
+      sentByRecipient.set(addr, list);
+    }
+  }
 
-  for (const id of ids) {
-    const meta = messageMetaCache.get(id);
+  // Match Replies
+  const repliesByEmailId: Record<string, EmailReply[]> = {};
+  for (const id of incomingIds) {
+    const meta = incomingMetaCache.get(id);
     if (!meta || !meta.fromEmail || meta.fromEmail === myEmailLower) continue;
 
     const candidates = trackedByRecipient.get(meta.fromEmail);
@@ -232,10 +493,12 @@ export async function syncRepliesForTrackedEmails(
     });
     if (eligible.length === 0) continue;
 
-    // Prefer exact/partial normalized subject match; otherwise fall back to most recent sent email to that recipient
     const subjectMatched = eligible.filter((c) => {
       const cSubj = normalizeSubject(c.subject);
-      return cSubj.length > 0 && (incomingNormSubj === cSubj || incomingNormSubj.includes(cSubj) || cSubj.includes(incomingNormSubj));
+      return (
+        cSubj.length > 0 &&
+        (incomingNormSubj === cSubj || incomingNormSubj.includes(cSubj) || cSubj.includes(incomingNormSubj))
+      );
     });
 
     const targetList = subjectMatched.length > 0 ? subjectMatched : eligible;
@@ -259,7 +522,138 @@ export async function syncRepliesForTrackedEmails(
     repliesByEmailId[emailId].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp));
   }
 
-  return repliesByEmailId;
+  // Match Bounces to tracked emails + detect any 24h Gmail sending-limit bounce
+  const bounceByEmailId = new Map<string, EmailBounceInfo>();
+  let recentLimitBounce: GmailQuotaStatus['recentLimitBounce'] = null;
+  const nowMs = Date.now();
+
+  for (const id of bounceIds) {
+    const b = bounceMetaCache.get(id);
+    if (!b) continue;
+
+    if (b.category === 'rate_limit' && nowMs - b.timestampMs <= 24 * 60 * 60 * 1000) {
+      if (!recentLimitBounce || b.timestampMs > Date.parse(recentLimitBounce.timestamp)) {
+        recentLimitBounce = {
+          timestamp: b.timestamp,
+          reason: b.reason,
+          smtpCode: b.smtpCode,
+        };
+      }
+    }
+
+    for (const failedAddr of b.failedRecipients) {
+      const candidates = trackedByRecipient.get(failedAddr);
+      if (!candidates || candidates.length === 0) continue;
+
+      const eligible = candidates.filter((c) => {
+        const createdMs = Date.parse(c.createdAt) || 0;
+        // Bounce arrives after tracker creation (allow 5m clock skew up to 72h retry window)
+        return b.timestampMs >= createdMs - 5 * 60 * 1000 && b.timestampMs <= createdMs + 72 * 60 * 60 * 1000;
+      });
+      if (eligible.length === 0) continue;
+
+      const bounceNormSubj = normalizeSubject(b.subject);
+      const subjectMatched = eligible.filter((c) => {
+        const cSubj = normalizeSubject(c.subject);
+        return (
+          cSubj.length > 0 &&
+          (bounceNormSubj.includes(cSubj) || cSubj.includes(bounceNormSubj))
+        );
+      });
+
+      const targetList = subjectMatched.length > 0 ? subjectMatched : eligible;
+      targetList.sort((a, bDoc) => Date.parse(bDoc.createdAt) - Date.parse(a.createdAt));
+      const matched = targetList[0];
+
+      const existing = bounceByEmailId.get(matched.id);
+      if (!existing || b.timestampMs > Date.parse(existing.timestamp)) {
+        bounceByEmailId.set(matched.id, {
+          id: b.id,
+          threadId: b.threadId,
+          timestamp: b.timestamp,
+          category: b.category,
+          smtpCode: b.smtpCode,
+          reason: b.reason,
+          snippet: b.snippet,
+        });
+      }
+    }
+  }
+
+  // Assemble per-email Delivery Status (sent / not_sent / bounced / rate_limited)
+  const deliveryByEmailId: Record<string, EmailDeliveryRecord> = {};
+  for (const em of trackedEmails) {
+    const recipientEmail = parseFromHeader(em.recipient).email;
+    const createdMs = Date.parse(em.createdAt) || 0;
+    const emNormSubj = normalizeSubject(em.subject);
+
+    // Find matching sent message in Gmail SENT
+    const sentCandidates = (sentByRecipient.get(recipientEmail) || []).filter((s) => {
+      // Sent message should be within -15m to +48h of tracker creation
+      return s.timestampMs >= createdMs - 15 * 60 * 1000 && s.timestampMs <= createdMs + 48 * 60 * 60 * 1000;
+    });
+
+    const sentSubjectMatched = sentCandidates.filter((s) => {
+      const sNorm = normalizeSubject(s.subject);
+      return emNormSubj.length > 0 && (sNorm === emNormSubj || sNorm.includes(emNormSubj) || emNormSubj.includes(sNorm));
+    });
+
+    const matchedSent = (sentSubjectMatched.length > 0 ? sentSubjectMatched : sentCandidates).sort(
+      (a, b) => Math.abs(a.timestampMs - createdMs) - Math.abs(b.timestampMs - createdMs)
+    )[0];
+
+    const bounce = bounceByEmailId.get(em.id) || null;
+    const hasReplies = (repliesByEmailId[em.id] || []).length > 0;
+
+    if (bounce) {
+      deliveryByEmailId[em.id] = {
+        status: bounce.category === 'rate_limit' ? 'rate_limited' : 'bounced',
+        sentAt: matchedSent?.timestamp || null,
+        gmailMessageId: matchedSent?.id || null,
+        bounce,
+      };
+    } else if (matchedSent || hasReplies) {
+      deliveryByEmailId[em.id] = {
+        status: 'sent',
+        sentAt: matchedSent?.timestamp || em.createdAt,
+        gmailMessageId: matchedSent?.id || null,
+        bounce: null,
+      };
+    } else if (nowMs - createdMs > 2 * 60 * 1000 && nowMs - createdMs < 60 * 24 * 60 * 60 * 1000) {
+      // Older than 2 minutes and not in Gmail Sent → likely unsent / failed before send / still in Drafts
+      deliveryByEmailId[em.id] = {
+        status: 'not_sent',
+        sentAt: null,
+        gmailMessageId: null,
+        bounce: null,
+      };
+    } else {
+      deliveryByEmailId[em.id] = {
+        status: 'unknown',
+        sentAt: null,
+        gmailMessageId: null,
+        bounce: null,
+      };
+    }
+  }
+
+  const sentLast24h = (sent24hList.messages || []).length;
+  const sentLast1h = (sent1hList.messages || []).length;
+  const limitWarningActive = Boolean(recentLimitBounce) || sentLast24h >= Math.round(dailyLimit * 0.75);
+
+  return {
+    repliesByEmailId,
+    deliveryByEmailId,
+    quota: {
+      sentLast24h,
+      sentLast1h,
+      dailyLimit,
+      isWorkspaceAccount: !isFreeGmail,
+      limitWarningActive,
+      recentLimitBounce,
+      lastSyncedAt: new Date().toISOString(),
+    },
+  };
 }
 
 /**
@@ -287,7 +681,6 @@ export async function fetchPixelFreeThreadMessages(
 
   let threadId = search.threads?.[0]?.id;
   if (!threadId) {
-    // Retry matching recipient only
     const fallback = await gmailFetch<{ threads?: Array<{ id: string }> }>(
       accessToken,
       `threads?maxResults=1&q=${encodeURIComponent(`(to:${recipientEmail} OR from:${recipientEmail})`)}`

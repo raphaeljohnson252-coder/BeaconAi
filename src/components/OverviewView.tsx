@@ -1,11 +1,14 @@
 import { useMemo, useState } from 'react';
+import { motion } from 'motion/react';
 import {
+  AlertOctagon,
   AlertTriangle,
   ArrowRight,
   CheckCircle2,
   CornerUpLeft,
   Download,
   Eye,
+  Gauge,
   Mail,
   MousePointerClick,
   Plug,
@@ -13,12 +16,13 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
-import type { DashboardPayload } from '../types';
+import type { DashboardPayload, GmailQuotaStatus } from '../types';
 import { formatRelativeTime } from '../lib/format';
 
 interface OverviewViewProps {
   data: DashboardPayload;
   gmailConnected: boolean;
+  gmailQuota: GmailQuotaStatus | null;
   syncingReplies: boolean;
   onConnectGmail: () => Promise<void>;
   onSyncReplies: () => Promise<void>;
@@ -40,6 +44,7 @@ function isSharedVercelHost(url: string): boolean {
 export function OverviewView({
   data,
   gmailConnected,
+  gmailQuota,
   syncingReplies,
   onConnectGmail,
   onSyncReplies,
@@ -58,25 +63,58 @@ export function OverviewView({
 
   const activeDay = hoveredIndex !== null ? dailySeries[hoveredIndex] : null;
   const usingSharedHost = isSharedVercelHost(data.config.effectiveBaseUrl);
+  const totalFailed = metrics.bouncedEmails + metrics.rateLimitedEmails;
+
+  const quotaRatio = gmailQuota
+    ? Math.min(1, gmailQuota.sentLast24h / Math.max(1, gmailQuota.dailyLimit))
+    : 0;
+  const quotaPct = Math.round(quotaRatio * 100);
 
   return (
     <div className="space-y-6">
       {/* KPI Strip */}
-      <section
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
         aria-label="Key tracking metrics"
-        className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg"
+        className="surface-card rounded-xl overflow-hidden"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/90">
+          {/* 1. Delivery & Bounces */}
           <div className="p-5">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked emails</p>
-            <p className="mt-2 text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              {metrics.totalTracked}
-            </p>
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400">
-              Across {data.campaigns.length} {data.campaigns.length === 1 ? 'campaign' : 'campaigns'}
+            <div className="flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked &amp; delivery</p>
+              {gmailConnected && (
+                <span
+                  className={`text-[11px] font-mono tabular-nums font-medium ${
+                    totalFailed > 0
+                      ? 'text-red-600 dark:text-red-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {metrics.deliveryRate.toFixed(1)}% delivered
+                </span>
+              )}
+            </div>
+            <div className="mt-2 flex items-baseline gap-2.5">
+              <p className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                {metrics.totalTracked}
+              </p>
+              {totalFailed > 0 && (
+                <span className="text-xs font-medium text-red-600 dark:text-red-400 font-mono tabular-nums">
+                  {totalFailed} bounced
+                </span>
+              )}
+            </div>
+            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              {gmailConnected
+                ? `${metrics.sentConfirmed} sent · ${metrics.notSentCount} not sent`
+                : `Across ${data.campaigns.length} ${data.campaigns.length === 1 ? 'campaign' : 'campaigns'}`}
             </p>
           </div>
 
+          {/* 2. Unique Opens */}
           <div className="p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
             <div className="mt-2 flex items-baseline gap-2.5">
@@ -92,6 +130,7 @@ export function OverviewView({
             </p>
           </div>
 
+          {/* 3. Replies Received */}
           <div className="p-5">
             <div className="flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Replies received</p>
@@ -124,13 +163,16 @@ export function OverviewView({
               </span>
             </div>
             <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-xs overflow-hidden">
-              <div
-                className="h-full bg-violet-600 dark:bg-violet-500 transition-all duration-300"
-                style={{ width: `${Math.min(100, metrics.replyRate)}%` }}
+              <motion.div
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: Math.min(1, metrics.replyRate / 100) }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                className="h-full w-full origin-left bg-violet-600 dark:bg-violet-500"
               />
             </div>
           </div>
 
+          {/* 4. Link Clicks */}
           <div className="p-5">
             <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Link clicks</p>
             <div className="mt-2 flex items-baseline gap-2.5">
@@ -142,31 +184,38 @@ export function OverviewView({
               </span>
             </div>
             <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-xs overflow-hidden">
-              <div
-                className="h-full bg-blue-700 dark:bg-blue-500 transition-all duration-300"
-                style={{ width: `${Math.min(100, metrics.clickRate)}%` }}
+              <motion.div
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: Math.min(1, metrics.clickRate / 100) }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                className="h-full w-full origin-left bg-blue-700 dark:bg-blue-500"
               />
             </div>
           </div>
         </div>
-      </section>
+      </motion.section>
 
       {/* Onboarding Banner when no emails tracked yet */}
       {metrics.totalTracked === 0 && (
-        <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
+          className="surface-card rounded-xl p-6"
+        >
           <div className="max-w-3xl">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white text-balance">
-              Track opens, clicks, and replies on outreach emails sent through Muse AI
+              Track delivery, bounces, opens, and replies on outreach sent via Muse AI
             </h2>
             <p className="mt-1.5 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-              BeaconMail generates deliverability-safe 2×2 transparent PNG trackers and redirect links via REST API,
-              logging recipient opens and clicks in real time without browser extensions.
+              BeaconMail pairs deliverability-safe 2×2 PNG trackers with live Gmail delivery verification so you know
+              instantly whether each email landed, bounced, hit sending limits, or was opened.
             </p>
             <div className="mt-4 flex flex-wrap items-center gap-2.5">
               <button
                 type="button"
                 onClick={() => onNavigate('create')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-press inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Create First Tracker
@@ -174,23 +223,28 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('muse')}
-                className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-press inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plug className="w-3.5 h-3.5" />
                 Connect Muse AI
               </button>
             </div>
           </div>
-        </section>
+        </motion.section>
       )}
 
       {/* 14-Day Engagement Chart */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200 dark:border-slate-800">
+      <motion.section
+        initial={{ opacity: 0, y: 10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.28, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+        className="surface-card rounded-xl p-5 sm:p-6"
+      >
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
           <div>
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">14-day engagement</h2>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Daily pixel opens and tracked link clicks
+              Daily pixel opens and tracked link clicks across all campaigns
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-4 text-xs text-slate-600 dark:text-slate-300">
@@ -202,7 +256,7 @@ export function OverviewView({
               <span className="w-2.5 h-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-[2px] inline-block" aria-hidden="true" />
               Clicks
             </span>
-            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-700 pl-3 min-w-[170px] text-right">
+            <span className="font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-700 pl-3 min-w-[178px] text-right">
               {activeDay
                 ? `${activeDay.label}: ${activeDay.opens} opens · ${activeDay.clicks} clicks`
                 : `Peak: ${maxDayValue} events/day`}
@@ -211,7 +265,6 @@ export function OverviewView({
         </div>
 
         <div className="mt-5 relative">
-          {/* Subtle horizontal gridlines */}
           <div
             aria-hidden="true"
             className="pointer-events-none absolute inset-x-0 top-2 bottom-6 flex flex-col justify-between"
@@ -231,22 +284,36 @@ export function OverviewView({
                   key={day.date}
                   onMouseEnter={() => setHoveredIndex(idx)}
                   onMouseLeave={() => setHoveredIndex(null)}
-                  className={`flex flex-col items-center h-full justify-end rounded-xs px-0.5 transition-colors ${
+                  className={`flex flex-col items-center h-full justify-end rounded-md px-0.5 transition-colors duration-150 ${
                     isHovered ? 'bg-slate-100/80 dark:bg-slate-800/60' : ''
                   }`}
                 >
                   <div className="w-full flex items-end justify-center gap-1 h-28">
-                    <div
+                    <motion.div
+                      initial={{ scaleY: 0 }}
+                      animate={{ scaleY: 1 }}
+                      transition={{
+                        duration: 0.36,
+                        delay: idx * 0.016,
+                        ease: [0.16, 1, 0.3, 1],
+                      }}
                       title={`${day.label}: ${day.opens} opens`}
-                      className="w-2.5 bg-blue-700 dark:bg-blue-500 rounded-t-[2px] transition-all duration-150"
+                      className="w-2.5 bg-blue-700 dark:bg-blue-500 rounded-t-[3px] origin-bottom"
                       style={{
                         height: day.opens > 0 ? `${Math.max(8, openHeight)}%` : '2px',
                         opacity: day.opens > 0 ? 1 : 0.18,
                       }}
                     />
-                    <div
+                    <motion.div
+                      initial={{ scaleY: 0 }}
+                      animate={{ scaleY: 1 }}
+                      transition={{
+                        duration: 0.36,
+                        delay: idx * 0.016 + 0.03,
+                        ease: [0.16, 1, 0.3, 1],
+                      }}
                       title={`${day.label}: ${day.clicks} clicks`}
-                      className="w-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-t-[2px] transition-all duration-150"
+                      className="w-2.5 bg-emerald-600 dark:bg-emerald-500 rounded-t-[3px] origin-bottom"
                       style={{
                         height: day.clicks > 0 ? `${Math.max(8, clickHeight)}%` : '2px',
                         opacity: day.clicks > 0 ? 1 : 0.18,
@@ -261,17 +328,22 @@ export function OverviewView({
             })}
           </div>
         </div>
-      </section>
+      </motion.section>
 
       {/* Bottom 2-Column Workspace */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
         {/* Live Activity Feed */}
-        <section className="lg:col-span-7 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
-          <div className="px-5 py-3.5 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0.09, ease: [0.16, 1, 0.3, 1] }}
+          className="lg:col-span-7 surface-card rounded-xl overflow-hidden"
+        >
+          <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Recent activity</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-                Live opens, clicks, and Gmail replies
+                Live opens, clicks, replies, and bounce alerts
               </p>
             </div>
             <button
@@ -290,21 +362,25 @@ export function OverviewView({
                 No recipient events yet
               </p>
               <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
-                Opens, link clicks, and replies appear here as soon as recipients engage with tracked emails.
+                Opens, link clicks, bounces, and replies appear here as soon as activity arrives.
               </p>
             </div>
           ) : (
-            <ul className="divide-y divide-slate-200 dark:divide-slate-800">
+            <ul className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
               {recentActivity.slice(0, 10).map((item) => (
                 <li key={item.id}>
                   <button
                     type="button"
                     onClick={() => onSelectEmail(item.emailId)}
-                    className="w-full text-left px-5 py-3 hover:bg-slate-50 dark:hover:bg-slate-800/60 transition-colors flex items-start justify-between gap-3 cursor-pointer"
+                    className="w-full text-left px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors duration-150 flex items-start justify-between gap-3 cursor-pointer"
                   >
                     <div className="min-w-0">
                       <div className="flex items-center gap-2 text-xs sm:text-sm">
-                        {item.type === 'reply' ? (
+                        {item.type === 'rate_limit' ? (
+                          <AlertOctagon className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                        ) : item.type === 'bounce' ? (
+                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                        ) : item.type === 'reply' ? (
                           <CornerUpLeft className="w-3.5 h-3.5 text-violet-700 dark:text-violet-400 shrink-0" />
                         ) : item.type === 'click' ? (
                           <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
@@ -317,28 +393,36 @@ export function OverviewView({
                         <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
                         <span
                           className={
-                            item.type === 'reply'
-                              ? 'text-violet-700 dark:text-violet-400 font-medium whitespace-nowrap'
-                              : item.type === 'click'
-                                ? 'text-blue-700 dark:text-blue-400 font-medium whitespace-nowrap'
-                                : 'text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap'
+                            item.type === 'rate_limit' || item.type === 'bounce'
+                              ? 'text-red-600 dark:text-red-400 font-medium whitespace-nowrap'
+                              : item.type === 'reply'
+                                ? 'text-violet-700 dark:text-violet-400 font-medium whitespace-nowrap'
+                                : item.type === 'click'
+                                  ? 'text-blue-700 dark:text-blue-400 font-medium whitespace-nowrap'
+                                  : 'text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap'
                           }
                         >
-                          {item.type === 'reply'
-                            ? 'Replied'
-                            : item.type === 'click'
-                              ? 'Clicked'
-                              : 'Opened'}
+                          {item.type === 'rate_limit'
+                            ? `Limit hit${item.bounceCode ? ` (${item.bounceCode})` : ''}`
+                            : item.type === 'bounce'
+                              ? `Bounced${item.bounceCode ? ` (${item.bounceCode})` : ''}`
+                              : item.type === 'reply'
+                                ? 'Replied'
+                                : item.type === 'click'
+                                  ? 'Clicked'
+                                  : 'Opened'}
                         </span>
                       </div>
                       <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
-                        {item.type === 'reply' && item.replySnippet
-                          ? `“${item.replySnippet}”`
-                          : `${item.subject}${item.linkLabel ? ` — ${item.linkLabel}` : ''}`}
+                        {item.type === 'bounce' || item.type === 'rate_limit'
+                          ? item.bounceReason || item.subject
+                          : item.type === 'reply' && item.replySnippet
+                            ? `“${item.replySnippet}”`
+                            : `${item.subject}${item.linkLabel ? ` — ${item.linkLabel}` : ''}`}
                       </p>
                       <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
                         <span>{item.client}</span>
-                        {item.type !== 'reply' && (
+                        {item.type !== 'reply' && item.type !== 'bounce' && item.type !== 'rate_limit' && (
                           <>
                             <span aria-hidden="true">·</span>
                             <span>{item.device}</span>
@@ -366,74 +450,157 @@ export function OverviewView({
               ))}
             </ul>
           )}
-        </section>
+        </motion.section>
 
-        {/* Deliverability & Quick Actions */}
-        <section className="lg:col-span-5 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg divide-y divide-slate-200 dark:divide-slate-800">
+        {/* Sending Quota, Deliverability & Quick Actions */}
+        <motion.section
+          initial={{ opacity: 0, y: 10 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.28, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
+          className="lg:col-span-5 surface-card rounded-xl divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden"
+        >
+          {/* Live Gmail Sending Quota & Delivery Status */}
           <div className="p-5 space-y-3.5">
             <div className="flex items-center justify-between gap-2">
-              <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
-                Deliverability &amp; tracker health
-              </h2>
-              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 font-medium">
-                Stealth 2×2 PNG
-              </span>
+              <div className="inline-flex items-center gap-2">
+                <Gauge className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+                <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+                  Sending quota &amp; delivery
+                </h2>
+              </div>
+              {gmailQuota && (
+                <span
+                  className={`text-[11px] font-mono tabular-nums font-medium ${
+                    gmailQuota.recentLimitBounce
+                      ? 'text-red-600 dark:text-red-400'
+                      : quotaPct >= 75
+                        ? 'text-amber-700 dark:text-amber-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                  }`}
+                >
+                  {gmailQuota.recentLimitBounce
+                    ? 'Limit hit'
+                    : quotaPct >= 75
+                      ? 'Near limit'
+                      : 'Healthy'}
+                </span>
+              )}
             </div>
 
-            <div className="space-y-1.5">
-              <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Active tracking domain</p>
-              <code className="block font-mono text-xs text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-3 py-2 break-all">
-                {data.config.effectiveBaseUrl}
-              </code>
-            </div>
+            {gmailConnected && gmailQuota ? (
+              <div className="space-y-3">
+                <div className="space-y-1.5">
+                  <div className="flex items-baseline justify-between text-xs">
+                    <span className="text-slate-600 dark:text-slate-400">
+                      Last 24 hours ({gmailQuota.isWorkspaceAccount ? 'Workspace' : 'Gmail'})
+                    </span>
+                    <span className="font-mono tabular-nums font-semibold text-slate-900 dark:text-slate-100">
+                      {gmailQuota.sentLast24h} / {gmailQuota.dailyLimit}
+                    </span>
+                  </div>
+                  <div className="h-2 w-full bg-slate-100 dark:bg-slate-800 rounded-xs overflow-hidden">
+                    <motion.div
+                      initial={{ scaleX: 0 }}
+                      animate={{ scaleX: Math.max(quotaRatio, gmailQuota.sentLast24h > 0 ? 0.02 : 0) }}
+                      transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                      className={`h-full w-full origin-left ${
+                        gmailQuota.recentLimitBounce || quotaPct >= 85
+                          ? 'bg-red-600 dark:bg-red-500'
+                          : quotaPct >= 65
+                            ? 'bg-amber-500'
+                            : 'bg-blue-700 dark:bg-blue-500'
+                      }`}
+                    />
+                  </div>
+                </div>
 
-            {usingSharedHost ? (
-              <div className="flex items-start gap-2.5 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 rounded-md p-3 text-xs text-amber-950 dark:text-amber-100">
-                <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
-                <div className="space-y-1">
-                  <p className="font-medium leading-snug">
-                    Running on a shared host — custom domain recommended for Microsoft 365 outreach
-                  </p>
-                  <p className="text-[11px] text-amber-900/85 dark:text-amber-200/85 leading-relaxed">
-                    Stealth PNG markup is active now. For maximum cold-email deliverability, add a custom subdomain in
-                    Muse Connect — Muse AI updates automatically with zero reconnect.
-                  </p>
-                  <button
-                    type="button"
-                    onClick={() => onNavigate('muse')}
-                    className="inline-flex items-center gap-1 pt-0.5 text-xs font-semibold text-amber-900 dark:text-amber-300 hover:underline cursor-pointer"
-                  >
-                    Set custom tracking domain
-                    <ArrowRight className="w-3.5 h-3.5" />
-                  </button>
+                <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg text-center">
+                  <div className="py-2 px-2">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Last hour</p>
+                    <p className="mt-0.5 text-sm font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
+                      {gmailQuota.sentLast1h}
+                    </p>
+                  </div>
+                  <div className="py-2 px-2">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Bounced</p>
+                    <p
+                      className={`mt-0.5 text-sm font-semibold font-mono tabular-nums ${
+                        totalFailed > 0
+                          ? 'text-red-600 dark:text-red-400'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {totalFailed}
+                    </p>
+                  </div>
+                  <div className="py-2 px-2">
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">Not sent</p>
+                    <p
+                      className={`mt-0.5 text-sm font-semibold font-mono tabular-nums ${
+                        metrics.notSentCount > 0
+                          ? 'text-amber-700 dark:text-amber-400'
+                          : 'text-slate-900 dark:text-white'
+                      }`}
+                    >
+                      {metrics.notSentCount}
+                    </p>
+                  </div>
                 </div>
               </div>
             ) : (
-              <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="w-4 h-4 shrink-0" />
-                <span>Custom tracking domain active — optimal inbox reputation</span>
+              <div className="bg-slate-50 dark:bg-slate-950/70 border border-slate-200 dark:border-slate-800 rounded-lg p-3.5 space-y-2.5">
+                <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                  Connect Gmail to verify whether every tracked email actually sent, catch 5.7.1 bounces automatically,
+                  and monitor your 24-hour Gmail sending limit in real time.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void onConnectGmail()}
+                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md whitespace-nowrap cursor-pointer"
+                >
+                  <Mail className="w-3.5 h-3.5" />
+                  Connect Gmail Delivery Monitor
+                </button>
               </div>
             )}
           </div>
 
-          <div className="p-5 space-y-2.5">
-            <h3 className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-              Quick actions
-            </h3>
-            <div className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
-              {!gmailConnected && (
+          {/* Tracker Domain Health */}
+          <div className="p-5 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">Active tracking domain</h3>
+              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 font-medium">
+                Stealth 2×2 PNG
+              </span>
+            </div>
+            <code className="block font-mono text-xs text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-3 py-2 break-all">
+              {data.config.effectiveBaseUrl}
+            </code>
+            {usingSharedHost ? (
+              <div className="flex items-start justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
+                <span className="leading-relaxed">
+                  Using shared host. Add a custom subdomain for maximum Microsoft 365 inbox placement.
+                </span>
                 <button
                   type="button"
-                  onClick={() => void onConnectGmail()}
-                  className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-violet-700 dark:text-violet-300 bg-violet-50/50 dark:bg-violet-500/10 hover:bg-violet-50 dark:hover:bg-violet-500/15 transition-colors cursor-pointer"
+                  onClick={() => onNavigate('muse')}
+                  className="font-semibold text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
                 >
-                  <span className="inline-flex items-center gap-2">
-                    <Mail className="w-3.5 h-3.5 shrink-0" />
-                    Connect Gmail to track client replies
-                  </span>
-                  <ArrowRight className="w-3.5 h-3.5 shrink-0" />
+                  Configure
                 </button>
-              )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                <span>Custom domain active</span>
+              </div>
+            )}
+          </div>
+
+          {/* Quick Actions */}
+          <div className="p-5 space-y-2.5">
+            <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">Quick actions</h3>
+            <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
               <button
                 type="button"
                 onClick={onOpenSelfViewBlocker}
@@ -463,13 +630,13 @@ export function OverviewView({
               >
                 <span className="inline-flex items-center gap-2">
                   <Download className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400 shrink-0" />
-                  Export tracking ledger (CSV)
+                  Export delivery &amp; tracking ledger (CSV)
                 </span>
                 <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
               </button>
             </div>
           </div>
-        </section>
+        </motion.section>
       </div>
     </div>
   );

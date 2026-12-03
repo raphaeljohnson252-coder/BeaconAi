@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { motion } from 'motion/react';
 import {
   AlertTriangle,
   Check,
@@ -150,7 +151,7 @@ export function MuseConnectView({
   return (
     <div className="space-y-6 max-w-5xl">
       {/* 1. Deliverability & Custom Tracking Domain */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6 space-y-5">
+      <section className="surface-card rounded-xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -247,7 +248,7 @@ export function MuseConnectView({
             <button
               type="submit"
               disabled={savingConfig}
-              className="px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="btn-press px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
               {savingConfig ? 'Saving...' : 'Save Settings'}
             </button>
@@ -256,7 +257,7 @@ export function MuseConnectView({
       </section>
 
       {/* 2. API Keys for Muse AI Custom Connector */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6 space-y-5">
+      <section className="surface-card rounded-xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">2. Muse AI connector API keys</h2>
@@ -377,7 +378,7 @@ export function MuseConnectView({
       </section>
 
       {/* 3. Tabbed Muse AI Setup & Endpoint Verifier */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6 space-y-5">
+      <section className="surface-card rounded-xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">3. Muse AI integration reference</h2>
@@ -388,7 +389,7 @@ export function MuseConnectView({
           <div
             role="tablist"
             aria-label="Integration snippet type"
-            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md self-start"
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-lg self-start"
           >
             {(
               [
@@ -396,22 +397,32 @@ export function MuseConnectView({
                 { id: 'openapi', label: 'OpenAPI URL' },
                 { id: 'curl', label: 'cURL' },
               ] as const
-            ).map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                role="tab"
-                aria-selected={integrationTab === tab.id}
-                onClick={() => setIntegrationTab(tab.id)}
-                className={`px-3 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  integrationTab === tab.id
-                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {tab.label}
-              </button>
-            ))}
+            ).map((tab) => {
+              const active = integrationTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={active}
+                  onClick={() => setIntegrationTab(tab.id)}
+                  className={`relative px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="museTabActiveBg"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                    />
+                  )}
+                  <span className="relative z-10">{tab.label}</span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -509,7 +520,7 @@ export function MuseConnectView({
       </section>
 
       {/* 4. Deliverability & Mail Client Reference */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6">
+      <section className="surface-card rounded-xl p-5 sm:p-6">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
           4. Deliverability &amp; mail client accuracy
         </h2>
