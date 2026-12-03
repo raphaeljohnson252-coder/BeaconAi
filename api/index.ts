@@ -14,9 +14,15 @@ interface FirebaseAppletConfig {
   firestoreDatabaseId?: string;
 }
 
-// 1x1 transparent GIF (42 bytes)
+// 1x1 transparent GIF (42 bytes — kept for backward compatibility with legacy /t/*.gif links)
 const TRANSPARENT_GIF = Buffer.from(
   'R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7',
+  'base64'
+);
+
+// Valid 2x2 fully transparent RGBA PNG (69 bytes — avoids 1x1 .gif spy-pixel heuristics)
+const TRANSPARENT_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAEklEQVR4nGNgYGBg+M/A8B8ABh0CAf3a7g0AAAAASUVORK5CYII=',
   'base64'
 );
 
@@ -438,17 +444,51 @@ function parseCookieValue(cookieHeader: string | undefined, name: string): strin
   return '';
 }
 
-function sendTransparentGif(res: Response): void {
+function sendPixelAsset(res: Response, format: 'png' | 'gif'): void {
+  const payload = format === 'png' ? TRANSPARENT_PNG : TRANSPARENT_GIF;
+  const contentType = format === 'png' ? 'image/png' : 'image/gif';
   res.status(200);
   res.set({
-    'Content-Type': 'image/gif',
-    'Content-Length': String(TRANSPARENT_GIF.length),
-    'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
-    Pragma: 'no-cache',
-    Expires: '0',
+    'Content-Type': contentType,
+    'Content-Length': String(payload.length),
+    'Cache-Control': 'private, no-cache',
     'Cross-Origin-Resource-Policy': 'cross-origin',
   });
-  res.end(TRANSPARENT_GIF);
+  res.end(payload);
+}
+
+function buildStealthPixelHtml(pixelUrl: string): string {
+  return `<img src="${pixelUrl}" width="2" height="2" alt="" border="0" style="display:block;border:0;outline:none;text-decoration:none;" />`;
+}
+
+async function resolveUserTrackingBaseUrl(ownerUid: string, req: Request): Promise<string> {
+  const supabase = getSupabaseAdmin();
+  if (supabase) {
+    try {
+      const { data } = await supabase
+        .from('user_profiles')
+        .select('custom_base_url')
+        .eq('uid', ownerUid)
+        .maybeSingle();
+      const custom = normalizeBaseUrl(data?.custom_base_url);
+      if (custom) return custom;
+    } catch {
+      // Fall through to env / request host
+    }
+  } else {
+    try {
+      const userDoc = await fsGetDoc(`users/${ownerUid}`);
+      const custom = normalizeBaseUrl(userDoc?.customBaseUrl);
+      if (custom) return custom;
+    } catch {
+      // Fall through to env / request host
+    }
+  }
+
+  const envTrackingUrl = normalizeBaseUrl(process.env.TRACKING_BASE_URL);
+  if (envTrackingUrl) return envTrackingUrl;
+
+  return getDetectedBaseUrl(req);
 }
 
 interface ParsedLinkInput {
@@ -1189,10 +1229,11 @@ export function createTrackingApp(): Express {
   });
 
   // =========================================================================
-  // 1. PUBLIC 1x1 TRANSPARENT GIF TRACKING PIXEL
+  // 1. PUBLIC TRACKING PIXEL (/i/:token.png stealth PNG + legacy /t/:token.gif)
   // =========================================================================
-  app.get(['/t/:token.gif', '/t/:token'], async (req: Request, res: Response) => {
-    const rawToken = String(req.params.token || '').replace(/\.gif$/i, '');
+  app.get(['/i/:token.png', '/i/:token', '/t/:token.gif', '/t/:token'], async (req: Request, res: Response) => {
+    const isPngRoute = req.path.startsWith('/i/') || /\.png$/i.test(req.path);
+    const rawToken = String(req.params.token || '').replace(/\.(gif|png)$/i, '');
 
     try {
       if (/^[A-Za-z0-9_-]{12,64}$/.test(rawToken)) {
@@ -1215,7 +1256,7 @@ export function createTrackingApp(): Express {
 
             // Never record views triggered by the sender's own signed-in browser
             if (!isTest && matchesSenderCookie) {
-              sendTransparentGif(res);
+              sendPixelAsset(res, isPngRoute ? 'png' : 'gif');
               return;
             }
 
@@ -1258,7 +1299,7 @@ export function createTrackingApp(): Express {
               senderCookie.length === 24 && senderCookie === computeSenderCookieValue(pixelDoc.ownerUid);
 
             if (!isTest && matchesSenderCookie) {
-              sendTransparentGif(res);
+              sendPixelAsset(res, isPngRoute ? 'png' : 'gif');
               return;
             }
 
@@ -1322,7 +1363,7 @@ export function createTrackingApp(): Express {
       console.error('Pixel tracking error:', err);
     }
 
-    sendTransparentGif(res);
+    sendPixelAsset(res, isPngRoute ? 'png' : 'gif');
   });
 
   // =========================================================================
@@ -1550,7 +1591,7 @@ export function createTrackingApp(): Express {
     const emailId = `em_${crypto.randomBytes(12).toString('hex')}`;
     const pixelToken = generateToken(14);
     const nowIso = new Date().toISOString();
-    const baseUrl = getDetectedBaseUrl(req);
+    const baseUrl = await resolveUserTrackingBaseUrl(auth.ownerUid, req);
 
     const { links: parsedLinks, error: linkError } = parseLinksArray(body?.links, nowIso);
     if (linkError) {
@@ -1685,8 +1726,8 @@ export function createTrackingApp(): Express {
       }));
     }
 
-    const pixelUrl = `${baseUrl}/t/${pixelToken}.gif`;
-    const pixelHtml = `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;opacity:0;" />`;
+    const pixelUrl = `${baseUrl}/i/${pixelToken}.png`;
+    const pixelHtml = buildStealthPixelHtml(pixelUrl);
 
     res.status(201).json({
       id: emailId,

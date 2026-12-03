@@ -514,7 +514,7 @@ function buildMusePrompt(
 
   return [
     `Send an HTML email to ${recipient} with subject "${subject}".`,
-    `At the very end of the HTML email body, include this 1x1 open-tracking pixel verbatim:`,
+    `At the very end of the HTML email body, include this invisible open-tracking image tag verbatim:`,
     pixelHtml,
     `(Direct pixel image URL if using an image block: ${pixelUrl})`,
     linkLines,
@@ -524,8 +524,8 @@ function buildMusePrompt(
 }
 
 export function computeSingleEmail(email: TrackedEmail, baseUrl: string): TrackedEmailComputed {
-  const pixelUrl = `${baseUrl}/t/${email.token}.gif`;
-  const pixelHtml = `<img src="${pixelUrl}" width="1" height="1" alt="" style="display:none;width:1px;height:1px;border:0;opacity:0;" />`;
+  const pixelUrl = `${baseUrl}/i/${email.token}.png`;
+  const pixelHtml = `<img src="${pixelUrl}" width="2" height="2" alt="" border="0" style="display:block;border:0;outline:none;text-decoration:none;" />`;
 
   const validOpens = email.opens.filter((o) => !o.isSelfPreview);
   const proxyOpenCount = validOpens.filter((o) => o.isProxy).length;

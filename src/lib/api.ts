@@ -51,7 +51,7 @@ export async function registerSenderShield(uid: string): Promise<{ ipHash: strin
 
 export async function triggerTestOpen(token: string): Promise<void> {
   const cacheBust = Date.now();
-  const res = await fetch(`/t/${encodeURIComponent(token)}.gif?test=1&cb=${cacheBust}`, {
+  const res = await fetch(`/i/${encodeURIComponent(token)}.png?test=1&cb=${cacheBust}`, {
     cache: 'no-store',
   });
   if (!res.ok) {

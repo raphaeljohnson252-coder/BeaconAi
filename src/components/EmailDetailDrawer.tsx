@@ -341,7 +341,9 @@ export function EmailDetailDrawer({
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">
-              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">Tracking pixel URL</p>
+              <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                Tracking image URL <span className="font-normal text-slate-500 dark:text-slate-400">(stealth 2×2 PNG)</span>
+              </p>
               <button
                 type="button"
                 onClick={() => handleCopy('url', email.pixelUrl)}

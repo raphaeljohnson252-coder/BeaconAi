@@ -171,6 +171,16 @@ export function downloadSelfViewBlockerExtension(effectiveBaseUrl: string): void
           excludedInitiatorDomains: [host],
         },
       },
+      {
+        id: 2,
+        priority: 1,
+        action: { type: 'block' },
+        condition: {
+          urlFilter: `||${host}/i/`,
+          resourceTypes: ['image'],
+          excludedInitiatorDomains: [host],
+        },
+      },
     ],
     null,
     2
@@ -181,15 +191,21 @@ export function downloadSelfViewBlockerExtension(effectiveBaseUrl: string): void
   var TRACKER_HOST = ${JSON.stringify(host)};
   var BLANK_GIF = 'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
   var HTML_IMG_REGEX = new RegExp(
-    '(<img\\\\b[^>]*\\\\bsrc\\\\s*=\\\\s*["\\'])([^"\\']*${escapedHostRegex}\\\\/t\\\\/[^"\\']*)(["\\'][^>]*>)',
+    '(<img\\\\b[^>]*\\\\bsrc\\\\s*=\\\\s*["\\'])([^"\\']*${escapedHostRegex}\\\\/[ti]\\\\/[^"\\']*)(["\\'][^>]*>)',
     'gi'
   );
 
   function isOwnTrackingPixel(url) {
     if (typeof url !== 'string' || !url) return false;
     var lower = url.toLowerCase();
-    var target = (TRACKER_HOST + '/t/').toLowerCase();
-    return lower.indexOf(target) !== -1 || lower.indexOf(encodeURIComponent(target)) !== -1;
+    var targetT = (TRACKER_HOST + '/t/').toLowerCase();
+    var targetI = (TRACKER_HOST + '/i/').toLowerCase();
+    return (
+      lower.indexOf(targetT) !== -1 ||
+      lower.indexOf(encodeURIComponent(targetT)) !== -1 ||
+      lower.indexOf(targetI) !== -1 ||
+      lower.indexOf(encodeURIComponent(targetI)) !== -1
+    );
   }
 
   // 1. Intercept img.src = ...
@@ -230,7 +246,10 @@ export function downloadSelfViewBlockerExtension(effectiveBaseUrl: string): void
         return innerDesc.get.call(this);
       },
       set: function (html) {
-        if (typeof html === 'string' && html.indexOf(TRACKER_HOST + '/t/') !== -1) {
+        if (
+          typeof html === 'string' &&
+          (html.indexOf(TRACKER_HOST + '/t/') !== -1 || html.indexOf(TRACKER_HOST + '/i/') !== -1)
+        ) {
           var cleaned = html.replace(HTML_IMG_REGEX, '$1' + BLANK_GIF + '$3');
           return innerDesc.set.call(this, cleaned);
         }

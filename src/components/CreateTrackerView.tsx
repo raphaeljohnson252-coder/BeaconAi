@@ -197,7 +197,7 @@ export function CreateTrackerView({
         <div>
           <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Create email tracking pixel</h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Generate an invisible 1×1 tracking pixel, optional tracked links, and a Muse AI prompt snippet.
+            Generate a deliverability-safe 2×2 transparent PNG tracker, optional tracked links, and a Muse AI prompt snippet.
           </p>
         </div>
         <div
@@ -429,7 +429,7 @@ export function CreateTrackerView({
 
                 {testDone && (
                   <p className="text-xs text-emerald-700 dark:text-emerald-400 font-medium">
-                    Live test open recorded. Your pixel endpoint responded with a 1×1 transparent GIF and logged the view.
+                    Live test open recorded. Your pixel endpoint responded with a clean 2×2 transparent PNG and logged the view.
                   </p>
                 )}
 

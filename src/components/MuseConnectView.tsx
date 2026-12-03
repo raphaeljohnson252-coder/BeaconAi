@@ -1,5 +1,16 @@
 import { useEffect, useState } from 'react';
-import { Check, Copy, ExternalLink, KeyRound, Play, Plus, Trash2 } from 'lucide-react';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  ExternalLink,
+  KeyRound,
+  Play,
+  Plus,
+  ShieldCheck,
+  Trash2,
+} from 'lucide-react';
 import type { ApiKeySummary, AppConfig, CreatedApiKeyResponse } from '../types';
 import { testMuseConnectorEndpoint } from '../lib/api';
 import { copyToClipboard, formatExactTimestamp } from '../lib/format';
@@ -10,6 +21,17 @@ interface MuseConnectViewProps {
   onSaveConfig: (cfg: { customBaseUrl: string; ignoreInitialSeconds: number }) => Promise<void>;
   onGenerateKey: (name: string) => Promise<CreatedApiKeyResponse>;
   onRevokeKey: (keyHash: string) => Promise<void>;
+}
+
+type IntegrationTab = 'prompt' | 'openapi' | 'curl';
+
+function isSharedVercelHost(url: string): boolean {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    return host.endsWith('.vercel.app') || host === 'localhost' || host === '127.0.0.1';
+  } catch {
+    return url.includes('.vercel.app');
+  }
 }
 
 export function MuseConnectView({
@@ -31,6 +53,7 @@ export function MuseConnectView({
   const [freshSecret, setFreshSecret] = useState<string | null>(null);
   const [copiedId, setCopiedId] = useState<string | null>(null);
 
+  const [integrationTab, setIntegrationTab] = useState<IntegrationTab>('prompt');
   const [testApiKey, setTestApiKey] = useState('');
   const [testingApi, setTestingApi] = useState(false);
   const [testOutput, setTestOutput] = useState<string | null>(null);
@@ -58,7 +81,7 @@ export function MuseConnectView({
         customBaseUrl: customBaseUrl.trim(),
         ignoreInitialSeconds: Number(ignoreSeconds),
       });
-      setConfigMsg('Tracking endpoint settings saved.');
+      setConfigMsg('Saved. Muse AI automatically uses this domain on the next tracked email — no reconnect required.');
     } catch (err) {
       setConfigErr(err instanceof Error ? err.message : 'Failed to save configuration.');
     } finally {
@@ -106,11 +129,12 @@ export function MuseConnectView({
 
   const baseUrl = config.effectiveBaseUrl;
   const openApiUrl = `${baseUrl}/api/connect/openapi.json`;
+  const usingSharedHost = isSharedVercelHost(baseUrl);
 
   const museMemoryRule = `Whenever I ask you to draft or send an outreach email:
 1. Call POST ${baseUrl}/api/connect/create-tracker with JSON body {"recipient": "<recipient email>", "subject": "<subject>", "campaign": "<campaign name>", "links": [{"label": "<link text>", "url": "<destination url>"}]}.
 2. Authenticate using header Authorization: Bearer <YOUR_BEACONMAIL_API_KEY>.
-3. Embed the returned "pixelHtml" 1x1 image tag at the end of the HTML email body, and replace any CTA URLs with the returned "trackedUrl" values.
+3. Embed the returned "pixelHtml" verbatim at the bottom of the HTML email body, and replace any CTA URLs with the returned "trackedUrl" values.
 4. When I ask who viewed or clicked my emails, call GET ${baseUrl}/api/connect/stats and summarize the opened emails, view counts, and link clicks.`;
 
   const curlSnippet = `curl -X POST "${baseUrl}/api/connect/create-tracker" \\
@@ -120,40 +144,79 @@ export function MuseConnectView({
     "recipient": "alex@company.com",
     "recipientName": "Alex Rivera",
     "subject": "Follow-up on our intro call",
-    "campaign": "Muse AI Outreach",
-    "links": [
-      { "label": "View Proposal", "url": "https://example.com/proposal" }
-    ]
+    "campaign": "Muse AI Outreach"
   }'`;
 
   return (
-    <div className="space-y-8 max-w-5xl">
-      {/* 1. Public Endpoint & Grace Window Settings */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
-        <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">1. Public tracking server URL</h2>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-            When recipients open your email in Gmail, Apple Mail, or Outlook, their email client loads the 1×1 pixel from this URL.
-            Ensure your public domain is reachable without sign-in.
-          </p>
+    <div className="space-y-6 max-w-5xl">
+      {/* 1. Deliverability & Custom Tracking Domain */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6 space-y-5">
+        <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">
+              1. Deliverability &amp; custom tracking domain
+            </h2>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+              BeaconMail automatically serves a clean 2×2 transparent PNG on <span className="font-mono">/i/&lt;token&gt;.png</span>{' '}
+              without hidden <span className="font-mono">display:none</span> or <span className="font-mono">opacity:0</span> CSS attributes
+              that trigger spam filters.
+            </p>
+          </div>
+          <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
+            <ShieldCheck className="w-4 h-4" />
+            Stealth PNG active
+          </span>
         </div>
 
-        <form onSubmit={handleSaveConfig} className="mt-5 space-y-4">
+        {/* Deliverability notice for shared vercel.app hosts */}
+        {usingSharedHost ? (
+          <div className="flex items-start gap-3 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 rounded-md p-4 text-xs text-amber-950 dark:text-amber-100">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1.5 leading-relaxed">
+              <p className="font-semibold">
+                Upgrade from shared <span className="font-mono">vercel.app</span> to your own subdomain for maximum Microsoft 365 deliverability
+              </p>
+              <p className="text-amber-900/90 dark:text-amber-200/90">
+                Corporate mail servers (Microsoft Defender / Exchange Online Protection) throttle cold outreach bursts that
+                reference shared <span className="font-mono">*.vercel.app</span> subdomains. To fix this permanently without touching Muse AI:
+              </p>
+              <ol className="list-decimal list-inside space-y-0.5 text-amber-900 dark:text-amber-200">
+                <li>
+                  In Vercel → <span className="font-semibold">Settings → Domains</span>, add a clean subdomain you own (e.g.{' '}
+                  <span className="font-mono">img.yourdomain.com</span>) and add the CNAME record at your DNS host.
+                </li>
+                <li>
+                  Paste <span className="font-mono">https://img.yourdomain.com</span> below and click{' '}
+                  <span className="font-semibold">Save Settings</span>. Your existing Muse AI connection starts using it immediately.
+                </li>
+              </ol>
+            </div>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-md px-3.5 py-2.5">
+            <CheckCircle2 className="w-4 h-4 shrink-0" />
+            <span>
+              Custom tracking domain <span className="font-mono font-medium">{baseUrl}</span> is active for all Muse AI and dashboard trackers.
+            </span>
+          </div>
+        )}
+
+        <form onSubmit={handleSaveConfig} className="space-y-4">
           <div className="grid grid-cols-1 md:grid-cols-12 gap-4">
             <div className="md:col-span-8">
               <label htmlFor="customBaseUrl" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
-                Public base URL override (leave blank to use detected URL)
+                Custom tracking domain (optional — leave blank for default)
               </label>
               <input
                 id="customBaseUrl"
                 type="url"
                 value={customBaseUrl}
                 onChange={(e) => setCustomBaseUrl(e.target.value)}
-                placeholder={config.detectedBaseUrl}
+                placeholder="https://img.yourdomain.com"
                 className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
               />
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Active endpoint: <span className="font-mono text-slate-700 dark:text-slate-300">{baseUrl}</span>
+                Active pixel host: <span className="font-mono text-slate-700 dark:text-slate-300">{baseUrl}</span>
               </p>
             </div>
 
@@ -171,13 +234,13 @@ export function MuseConnectView({
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
               />
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Filters out instant sender previews right after pixel creation.
+                Filters instant sender previews right after send.
               </p>
             </div>
           </div>
 
           <div className="flex items-center justify-between gap-4 pt-1">
-            <div>
+            <div className="min-w-0">
               {configMsg && <p className="text-xs font-medium text-emerald-700 dark:text-emerald-400">{configMsg}</p>}
               {configErr && <p className="text-xs font-medium text-red-700 dark:text-red-400">{configErr}</p>}
             </div>
@@ -193,27 +256,26 @@ export function MuseConnectView({
       </section>
 
       {/* 2. API Keys for Muse AI Custom Connector */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-5">
-        <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6 space-y-5">
+        <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">2. Muse AI connector API keys</h2>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-              Generate a bearer API key so Muse AI can automatically create tracking pixels and query open statistics.
-              Keys are stored as one-way SHA-256 hashes on the server.
+              Existing keys continue working seamlessly across all updates. Keys are stored as one-way SHA-256 hashes.
             </p>
           </div>
           <a
             href="/api/connect/openapi.json"
             target="_blank"
             rel="noopener noreferrer"
-            className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-md transition-colors whitespace-nowrap shrink-0"
           >
             <ExternalLink className="w-3.5 h-3.5" />
             OpenAPI 3.1 Schema
           </a>
         </div>
 
-        <form onSubmit={handleGenerateKey} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+        <form onSubmit={handleGenerateKey} className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
           <input
             type="text"
             value={newKeyName}
@@ -259,7 +321,7 @@ export function MuseConnectView({
           </p>
         )}
 
-        <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-hidden">
+        <div className="border border-slate-200 dark:border-slate-800 rounded-md overflow-x-auto">
           {keys.length === 0 ? (
             <div className="p-6 text-center text-xs text-slate-500 dark:text-slate-400">
               No API keys generated yet. Create one above to connect Muse AI via REST or OpenAPI.
@@ -267,9 +329,9 @@ export function MuseConnectView({
           ) : (
             <table className="w-full text-left border-collapse text-xs">
               <thead>
-                <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400 font-medium">
+                <tr className="bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 text-[11px] uppercase tracking-wide text-slate-500 dark:text-slate-400 font-semibold">
                   <th className="py-2.5 px-4">Label</th>
-                  <th className="py-2.5 px-4">Key prefix</th>
+                  <th className="py-2.5 px-4">Prefix</th>
                   <th className="py-2.5 px-4">Status</th>
                   <th className="py-2.5 px-4">Last used</th>
                   <th className="py-2.5 px-4 text-right">Action</th>
@@ -291,7 +353,7 @@ export function MuseConnectView({
                         {k.revoked ? 'Revoked' : 'Active'}
                       </span>
                     </td>
-                    <td className="py-2.5 px-4 font-mono text-slate-500 dark:text-slate-400">
+                    <td className="py-2.5 px-4 font-mono tabular-nums text-slate-500 dark:text-slate-400">
                       {k.lastUsedAt ? formatExactTimestamp(k.lastUsedAt) : 'Never'}
                     </td>
                     <td className="py-2.5 px-4 text-right">
@@ -314,33 +376,46 @@ export function MuseConnectView({
         </div>
       </section>
 
-      {/* 3. Muse AI Persistent Instruction & API Reference */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6 space-y-6">
-        <div className="pb-4 border-b border-slate-200 dark:border-slate-800">
-          <h2 className="text-base font-semibold text-slate-900 dark:text-white">3. Connect directly to Muse AI</h2>
-          <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
-            Import the OpenAPI schema into Muse AI&apos;s custom API connectors, then save this instruction in Muse AI&apos;s memory so every outgoing email is automatically tracked.
-          </p>
+      {/* 3. Tabbed Muse AI Setup & Endpoint Verifier */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6 space-y-5">
+        <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div>
+            <h2 className="text-base font-semibold text-slate-900 dark:text-white">3. Muse AI integration reference</h2>
+            <p className="mt-1 text-xs text-slate-600 dark:text-slate-400">
+              Already connected? You don&apos;t need to re-import anything — endpoints and payloads remain 100% compatible.
+            </p>
+          </div>
+          <div
+            role="tablist"
+            aria-label="Integration snippet type"
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800 rounded-md self-start"
+          >
+            {(
+              [
+                { id: 'prompt', label: 'Muse Prompt' },
+                { id: 'openapi', label: 'OpenAPI URL' },
+                { id: 'curl', label: 'cURL' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={integrationTab === tab.id}
+                onClick={() => setIntegrationTab(tab.id)}
+                className={`px-3 py-1.5 text-xs font-medium rounded-sm transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  integrationTab === tab.id
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
+          </div>
         </div>
 
-        <div className="space-y-4">
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">OpenAPI connector URL</span>
-              <button
-                type="button"
-                onClick={() => handleCopy('openapi-url', openApiUrl)}
-                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
-              >
-                {copiedId === 'openapi-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                {copiedId === 'openapi-url' ? 'Copied' : 'Copy URL'}
-              </button>
-            </div>
-            <code className="block p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs font-mono text-slate-800 dark:text-slate-200 break-all">
-              {openApiUrl}
-            </code>
-          </div>
-
+        {integrationTab === 'prompt' && (
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -359,11 +434,32 @@ export function MuseConnectView({
               {museMemoryRule}
             </pre>
           </div>
+        )}
 
+        {integrationTab === 'openapi' && (
+          <div>
+            <div className="flex items-center justify-between mb-1.5">
+              <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">OpenAPI 3.1 schema URL</span>
+              <button
+                type="button"
+                onClick={() => handleCopy('openapi-url', openApiUrl)}
+                className="inline-flex items-center gap-1 text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
+              >
+                {copiedId === 'openapi-url' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                {copiedId === 'openapi-url' ? 'Copied' : 'Copy URL'}
+              </button>
+            </div>
+            <code className="block p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs font-mono text-slate-800 dark:text-slate-200 break-all">
+              {openApiUrl}
+            </code>
+          </div>
+        )}
+
+        {integrationTab === 'curl' && (
           <div>
             <div className="flex items-center justify-between mb-1.5">
               <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
-                HTTP example (Create Tracker)
+                POST /api/connect/create-tracker
               </span>
               <button
                 type="button"
@@ -378,19 +474,19 @@ export function MuseConnectView({
               {curlSnippet}
             </pre>
           </div>
-        </div>
+        )}
 
-        <div className="pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+        <div className="pt-4 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
           <div className="flex items-center gap-2">
-            <KeyRound className="w-4 h-4 text-slate-500 dark:text-slate-400" />
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-white">Verify connector authentication</h3>
+            <KeyRound className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            <h3 className="text-xs font-semibold text-slate-900 dark:text-white">Test connector authentication</h3>
           </div>
           <div className="flex flex-col sm:flex-row gap-2">
             <input
               type="password"
               value={testApiKey}
               onChange={(e) => setTestApiKey(e.target.value)}
-              placeholder="Paste a generated bm_live_... API key to test GET /api/connect/stats"
+              placeholder="Paste a bm_live_... API key to verify GET /api/connect/stats"
               aria-label="API key to test"
               className="flex-1 px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
             />
@@ -405,35 +501,36 @@ export function MuseConnectView({
             </button>
           </div>
           {testOutput && (
-            <pre className="p-3.5 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs font-mono text-slate-800 dark:text-slate-200 overflow-x-auto max-h-56">
+            <pre className="p-3 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md text-xs font-mono text-slate-800 dark:text-slate-200 overflow-x-auto max-h-48">
               {testOutput}
             </pre>
           )}
         </div>
       </section>
 
-      {/* 4. Honest Tracking Accuracy Guide */}
-      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-6">
-        <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-          4. Accuracy notes for Gmail &amp; Apple Mail
+      {/* 4. Deliverability & Mail Client Reference */}
+      <section className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-5 sm:p-6">
+        <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
+          4. Deliverability &amp; mail client accuracy
         </h2>
-        <div className="mt-4 grid grid-cols-1 md:grid-cols-3 gap-6 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+        <div className="mt-3.5 grid grid-cols-1 md:grid-cols-3 gap-5 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
+          <div>
+            <p className="font-semibold text-slate-900 dark:text-slate-100">Microsoft 365 &amp; Spam Filters</p>
+            <p className="mt-1">
+              BeaconMail avoids <span className="font-mono">display:none</span>, <span className="font-mono">opacity:0</span>, and{' '}
+              <span className="font-mono">1×1 .gif</span> spy-pixel signatures. Pairing with a custom tracking subdomain gives the strongest inbox placement.
+            </p>
+          </div>
           <div>
             <p className="font-semibold text-slate-900 dark:text-slate-100">Gmail Image Proxy</p>
             <p className="mt-1">
-              Gmail caches images through GoogleImageProxy when the recipient opens the email. BeaconMail detects this user agent and marks it transparently as an image proxy open.
+              Gmail fetches images via GoogleImageProxy when recipients open your message. BeaconMail identifies proxy opens transparently.
             </p>
           </div>
           <div>
             <p className="font-semibold text-slate-900 dark:text-slate-100">Apple Mail Privacy Protection</p>
             <p className="mt-1">
-              Apple Mail may pre-load tracking pixels in the background. BeaconMail flags suspected proxy prefetches so you can distinguish proxy loads from direct client opens.
-            </p>
-          </div>
-          <div>
-            <p className="font-semibold text-slate-900 dark:text-slate-100">Pair with Tracked Links</p>
-            <p className="mt-1">
-              Adding at least one tracked link (such as a calendar or proposal link) gives you a 100% reliable signal of genuine recipient interest regardless of image blocking.
+              Apple Mail may prefetch images in the background. Pair with a tracked link or Gmail reply sync for 100% verified engagement.
             </p>
           </div>
         </div>

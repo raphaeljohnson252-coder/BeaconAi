@@ -64,7 +64,8 @@ export function SelfViewBlockerModal({
                   1. Chrome / Edge / Brave Blocker (Recommended)
                 </p>
                 <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                  Pre-configured for <span className="font-mono">{effectiveBaseUrl}</span>
+                  Blocks <span className="font-mono">/i/*.png</span> &amp; <span className="font-mono">/t/*.gif</span> on{' '}
+                  <span className="font-mono">{effectiveBaseUrl}</span>
                 </p>
               </div>
               <button
