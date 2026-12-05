@@ -3,6 +3,7 @@ import { motion } from 'motion/react';
 import { ArrowRight, Moon, Sun } from 'lucide-react';
 import type { DailyShiftRow, ShiftSummaryTotals, WorkShift } from '../types';
 import { getCurrentLagosShiftInfo } from '../lib/shifts';
+import { AnimatedCounter } from './AnimatedCounter';
 
 interface ShiftAnalyticsCardProps {
   shiftTotals: ShiftSummaryTotals;
@@ -116,13 +117,36 @@ export function ShiftAnalyticsCard({
         </div>
       </div>
 
+      {/* Proportional Day vs. Night Split Rail */}
+      {totalDayNight > 0 && (
+        <div
+          aria-hidden="true"
+          className="h-1 w-full bg-slate-100 dark:bg-slate-800/90 flex overflow-hidden"
+        >
+          <motion.div
+            initial={{ scaleX: 0 }}
+            animate={{ scaleX: 1 }}
+            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+            style={{ width: `${dayShare}%` }}
+            className="h-full origin-left bg-gradient-to-r from-amber-400 to-amber-500"
+          />
+          <motion.div
+            initial={{ scaleX: 0 }}
+            animate={{ scaleX: 1 }}
+            transition={{ duration: 0.45, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
+            style={{ width: `${nightShare}%` }}
+            className="h-full origin-left bg-gradient-to-r from-indigo-500 to-blue-600"
+          />
+        </div>
+      )}
+
       {/* Side-by-Side Day vs. Night Shift Comparison (Never Mixed) */}
       <div className="grid grid-cols-1 md:grid-cols-2 divide-y md:divide-y-0 md:divide-x divide-slate-200/80 dark:divide-slate-800/80">
         {/* Day Shift (3:00 PM - 6:00 PM WAT) */}
         <button
           type="button"
           onClick={() => onInspectShift('day')}
-          className="group p-5 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          className="group p-5 sm:p-6 text-left hover:bg-amber-50/35 dark:hover:bg-amber-500/[0.04] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -131,13 +155,13 @@ export function ShiftAnalyticsCard({
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 opacity-80 group-hover:opacity-100">
               Filter
-              <ArrowRight className="w-3 h-3" />
+              <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
             </span>
           </div>
 
           <div className="mt-2.5 flex items-baseline gap-2.5">
-            <span className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              {summary.day.sent}
+            <span className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+              <AnimatedCounter value={summary.day.sent} />
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400">emails sent</span>
             {totalDayNight > 0 && (
@@ -164,7 +188,7 @@ export function ShiftAnalyticsCard({
         <button
           type="button"
           onClick={() => onInspectShift('night')}
-          className="group p-5 text-left hover:bg-slate-50/80 dark:hover:bg-slate-800/40 transition-colors cursor-pointer"
+          className="group p-5 sm:p-6 text-left hover:bg-indigo-50/40 dark:hover:bg-indigo-500/[0.05] transition-colors cursor-pointer"
         >
           <div className="flex items-center justify-between gap-2">
             <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
@@ -173,13 +197,13 @@ export function ShiftAnalyticsCard({
             </span>
             <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 opacity-80 group-hover:opacity-100">
               Filter
-              <ArrowRight className="w-3 h-3" />
+              <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
             </span>
           </div>
 
           <div className="mt-2.5 flex items-baseline gap-2.5">
-            <span className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              {summary.night.sent}
+            <span className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+              <AnimatedCounter value={summary.night.sent} />
             </span>
             <span className="text-xs text-slate-500 dark:text-slate-400">emails sent</span>
             {totalDayNight > 0 && (
@@ -200,7 +224,7 @@ export function ShiftAnalyticsCard({
               </>
             )}
           </div>
-          <p className="mt-1 text-[11px] text-slate-400 dark:text-slate-500">
+          <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500">
             12:00–2:00 AM sends are grouped with the 11:00 PM night shift that started them
           </p>
         </button>

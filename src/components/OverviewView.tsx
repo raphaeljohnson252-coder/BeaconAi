@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   CornerUpLeft,
   Download,
+  ExternalLink,
   Eye,
   Gauge,
   Mail,
@@ -15,10 +16,12 @@ import {
   RefreshCw,
   ShieldCheck,
 } from 'lucide-react';
+import { FIREBASE_PROJECT_ID } from '../firebase';
 import type { DashboardPayload, GmailQuotaStatus, WorkShift } from '../types';
 import { formatRelativeTime } from '../lib/format';
 import { DailyWaveChart } from './DailyWaveChart';
 import { ShiftAnalyticsCard } from './ShiftAnalyticsCard';
+import { AnimatedCounter } from './AnimatedCounter';
 
 interface OverviewViewProps {
   data: DashboardPayload;
@@ -67,20 +70,63 @@ export function OverviewView({
     : 0;
   const quotaPct = Math.round(quotaRatio * 100);
 
+  const handleKpiMouseMove = (e: React.MouseEvent<HTMLElement>) => {
+    const rect = e.currentTarget.getBoundingClientRect();
+    e.currentTarget.style.setProperty('--mx', `${e.clientX - rect.left}px`);
+    e.currentTarget.style.setProperty('--my', `${e.clientY - rect.top}px`);
+  };
+
   return (
     <div className="space-y-6">
-      {/* KPI Strip */}
+      {/* Crisp Editorial Workspace Context Row */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-1">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+            Outreach pulse
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2">
+            <span>
+              {data.campaigns.length} {data.campaigns.length === 1 ? 'campaign' : 'campaigns'}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span>Stealth 2×2 PNG active</span>
+            {gmailConnected && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                  Gmail delivery monitor synced
+                </span>
+              </>
+            )}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onNavigate('emails')}
+          className="group inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 transition-colors self-start sm:self-auto whitespace-nowrap cursor-pointer"
+        >
+          <span>Inspect full ledger</span>
+          <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+        </button>
+      </div>
+
+      {/* KPI Strip — Interactive Pointer Spotlight + Animated Tabular Roll-ups */}
       <motion.section
         initial={{ opacity: 0, y: 10 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
         aria-label="Key tracking metrics"
-        className="surface-card rounded-xl overflow-hidden"
+        className="surface-card rounded-2xl overflow-hidden"
       >
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/90">
           {/* 1. Delivery & Bounces */}
-          <div className="p-5">
-            <div className="flex items-center justify-between gap-2">
+          <button
+            type="button"
+            onMouseMove={handleKpiMouseMove}
+            onClick={() => onNavigate('emails')}
+            className="kpi-cell group p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 cursor-pointer"
+          >
+            <div className="relative z-10 flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked &amp; delivery</p>
               {gmailConnected && (
                 <span
@@ -94,9 +140,9 @@ export function OverviewView({
                 </span>
               )}
             </div>
-            <div className="mt-2 flex items-baseline gap-2.5">
-              <p className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                {metrics.totalTracked}
+            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={metrics.totalTracked} />
               </p>
               {totalFailed > 0 && (
                 <span className="text-xs font-medium text-red-600 dark:text-red-400 font-mono tabular-nums">
@@ -104,32 +150,50 @@ export function OverviewView({
                 </span>
               )}
             </div>
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            <p className="relative z-10 mt-2.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {gmailConnected
                 ? `${metrics.sentConfirmed} sent · ${metrics.notSentCount} not sent`
                 : `Across ${data.campaigns.length} ${data.campaigns.length === 1 ? 'campaign' : 'campaigns'}`}
             </p>
-          </div>
+          </button>
 
           {/* 2. Unique Opens */}
-          <div className="p-5">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
-            <div className="mt-2 flex items-baseline gap-2.5">
-              <p className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                {metrics.openedEmails}
-              </p>
-              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                {metrics.openRate.toFixed(1)}%
+          <button
+            type="button"
+            onMouseMove={handleKpiMouseMove}
+            onClick={() => onNavigate('emails')}
+            className="kpi-cell group p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 cursor-pointer"
+          >
+            <div className="relative z-10 flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
+              <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
+                {metrics.totalViews} views
               </span>
             </div>
-            <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              {metrics.totalViews} total views
-            </p>
-          </div>
+            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={metrics.openedEmails} />
+              </p>
+              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
+                <AnimatedCounter value={metrics.openRate} decimals={1} suffix="%" />
+              </span>
+            </div>
+            <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+              <motion.div
+                initial={{ scaleX: 0 }}
+                animate={{ scaleX: Math.min(1, metrics.openRate / 100) }}
+                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                className="h-full w-full origin-left bg-emerald-600 dark:bg-emerald-400"
+              />
+            </div>
+          </button>
 
           {/* 3. Replies Received */}
-          <div className="p-5">
-            <div className="flex items-center justify-between gap-2">
+          <div
+            onMouseMove={handleKpiMouseMove}
+            className="kpi-cell p-5 sm:p-6"
+          >
+            <div className="relative z-10 flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Replies received</p>
               {gmailConnected ? (
                 <button
@@ -151,44 +215,52 @@ export function OverviewView({
                 </button>
               )}
             </div>
-            <div className="mt-2 flex items-baseline gap-2.5">
-              <p className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                {metrics.repliedEmails}
+            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={metrics.repliedEmails} />
               </p>
               <span className="text-xs font-medium text-violet-700 dark:text-violet-400 font-mono tabular-nums">
-                {metrics.replyRate.toFixed(1)}%
+                <AnimatedCounter value={metrics.replyRate} decimals={1} suffix="%" />
               </span>
             </div>
-            <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-xs overflow-hidden">
+            <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
               <motion.div
                 initial={{ scaleX: 0 }}
                 animate={{ scaleX: Math.min(1, metrics.replyRate / 100) }}
                 transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full w-full origin-left bg-violet-600 dark:bg-violet-500"
+                className="h-full w-full origin-left bg-violet-600 dark:bg-violet-400"
               />
             </div>
           </div>
 
           {/* 4. Link Clicks */}
-          <div className="p-5">
-            <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Link clicks</p>
-            <div className="mt-2 flex items-baseline gap-2.5">
-              <p className="text-2xl sm:text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                {metrics.totalClicks}
+          <button
+            type="button"
+            onMouseMove={handleKpiMouseMove}
+            onClick={() => onNavigate('links')}
+            className="kpi-cell group p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 cursor-pointer"
+          >
+            <div className="relative z-10 flex items-center justify-between gap-2">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Link clicks</p>
+              <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
+            </div>
+            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
+              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={metrics.totalClicks} />
               </p>
               <span className="text-xs font-medium text-blue-700 dark:text-blue-400 font-mono tabular-nums">
-                {metrics.clickRate.toFixed(1)}% CTR
+                <AnimatedCounter value={metrics.clickRate} decimals={1} suffix="% CTR" />
               </span>
             </div>
-            <div className="mt-2.5 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-xs overflow-hidden">
+            <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
               <motion.div
                 initial={{ scaleX: 0 }}
                 animate={{ scaleX: Math.min(1, metrics.clickRate / 100) }}
                 transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full w-full origin-left bg-blue-700 dark:bg-blue-500"
+                className="h-full w-full origin-left bg-blue-600 dark:bg-sky-400"
               />
             </div>
-          </div>
+          </button>
         </div>
       </motion.section>
 
@@ -198,7 +270,7 @@ export function OverviewView({
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-          className="surface-card rounded-xl p-6"
+          className="surface-card rounded-2xl p-6"
         >
           <div className="max-w-3xl">
             <h2 className="text-lg font-semibold text-slate-900 dark:text-white text-balance">
@@ -212,7 +284,7 @@ export function OverviewView({
               <button
                 type="button"
                 onClick={() => onNavigate('create')}
-                className="btn-press inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-primary-polish inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 Create First Tracker
@@ -469,15 +541,28 @@ export function OverviewView({
                     <p className="text-xs text-amber-800 dark:text-amber-300 leading-relaxed">
                       {gmailSyncError}
                     </p>
-                    <button
-                      type="button"
-                      disabled={syncingReplies}
-                      onClick={() => void onSyncReplies()}
-                      className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-md whitespace-nowrap cursor-pointer"
-                    >
-                      <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin' : ''}`} />
-                      {syncingReplies ? 'Syncing...' : 'Retry Sync'}
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      {/not enabled|gmail api/i.test(gmailSyncError) && FIREBASE_PROJECT_ID && (
+                        <a
+                          href={`https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=${encodeURIComponent(FIREBASE_PROJECT_ID)}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md whitespace-nowrap"
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Enable Gmail API (1-Click)
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        disabled={syncingReplies}
+                        onClick={() => void onSyncReplies()}
+                        className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 disabled:opacity-50 rounded-md whitespace-nowrap cursor-pointer"
+                      >
+                        <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin' : ''}`} />
+                        {syncingReplies ? 'Syncing...' : 'Retry Sync'}
+                      </button>
+                    </div>
                   </>
                 ) : (
                   <div className="flex items-center gap-2.5 text-xs text-slate-600 dark:text-slate-300">

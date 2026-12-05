@@ -21,6 +21,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Search,
   ShieldCheck,
   Sun,
   Volume2,
@@ -98,6 +99,7 @@ import { EmailDetailDrawer } from './components/EmailDetailDrawer';
 import { SidebarGlassVessel } from './components/SidebarGlassVessel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
+import { CommandPalette } from './components/CommandPalette';
 
 type NavTab = 'overview' | 'emails' | 'create' | 'muse' | 'links';
 
@@ -152,6 +154,7 @@ function WorkspaceApp() {
   const [muteUntil, setMuteUntil] = useState<number>(0);
   const [muteRemainingSec, setMuteRemainingSec] = useState<number>(0);
   const [blockerModalOpen, setBlockerModalOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const [gmailToken, setGmailToken] = useState<string | null>(() => getGmailAccessToken());
   const [repliesByEmailId, setRepliesByEmailId] = useState<Record<string, EmailReply[]>>({});
@@ -169,11 +172,18 @@ function WorkspaceApp() {
   const toastTimerRef = useRef<number | null>(null);
   const lastBootstrapDigestRef = useRef<string>('');
 
-  // Dismiss open drawers/modals on Escape
+  // Global keyboard shortcuts: Cmd/Ctrl+K for Command Palette, Escape to close overlays
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setCommandPaletteOpen((prev) => !prev);
+        return;
+      }
       if (e.key !== 'Escape') return;
-      if (blockerModalOpen) {
+      if (commandPaletteOpen) {
+        setCommandPaletteOpen(false);
+      } else if (blockerModalOpen) {
         setBlockerModalOpen(false);
       } else if (selectedEmailId) {
         setSelectedEmailId(null);
@@ -183,7 +193,7 @@ function WorkspaceApp() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [blockerModalOpen, selectedEmailId, mobileMenuOpen]);
+  }, [blockerModalOpen, commandPaletteOpen, selectedEmailId, mobileMenuOpen]);
 
   useEffect(() => {
     soundEnabledRef.current = soundEnabled;
@@ -829,12 +839,23 @@ function WorkspaceApp() {
       </button>
 
       {/* Signed-in user account footer */}
-      <div className="pt-2.5 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
-        <div className="min-w-0">
-          <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
-            {profile?.displayName || user.displayName || 'Workspace'}
-          </p>
-          <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</p>
+      <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2.5">
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span
+            aria-hidden="true"
+            className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-blue-600/20 border border-slate-800 dark:border-blue-500/30 text-white dark:text-blue-300 text-[11px] font-semibold flex items-center justify-center shrink-0 select-none"
+          >
+            {(profile?.displayName || user.displayName || user.email || 'B')
+              .trim()
+              .slice(0, 2)
+              .toUpperCase()}
+          </span>
+          <div className="min-w-0">
+            <p className="text-xs font-medium text-slate-900 dark:text-slate-100 truncate">
+              {profile?.displayName || user.displayName || 'Workspace'}
+            </p>
+            <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">{user.email}</p>
+          </div>
         </div>
         <button
           type="button"
@@ -851,9 +872,9 @@ function WorkspaceApp() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex bg-[#F7F8FA] dark:bg-[#090E1A] text-slate-900 dark:text-slate-100 transition-colors duration-200">
+      <div className="min-h-screen flex text-slate-900 dark:text-slate-100 transition-colors duration-200">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:flex-col lg:w-60 lg:fixed lg:inset-y-0 bg-white dark:bg-[#0F1624] border-r border-slate-200/90 dark:border-slate-800/90">
+        <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white/95 dark:bg-[#0B111E]/95 backdrop-blur-md border-r border-slate-200/90 dark:border-slate-800/90">
           <div className="h-14 px-5 flex items-center border-b border-slate-200/80 dark:border-slate-800/80">
             <button
               type="button"
@@ -993,8 +1014,8 @@ function WorkspaceApp() {
         </AnimatePresence>
 
         {/* Main Viewport */}
-        <div className="flex-1 lg:pl-60 flex flex-col min-w-0">
-          <header className="h-14 bg-white/90 dark:bg-[#0F1624]/90 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-6 sticky top-0 z-30">
+        <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
+          <header className="h-14 bg-white/85 dark:bg-[#0B111E]/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -1016,6 +1037,19 @@ function WorkspaceApp() {
             </div>
 
             <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setCommandPaletteOpen(true)}
+                title="Quick search & commands (⌘K)"
+                aria-label="Open quick search and command palette"
+                className="btn-press inline-flex items-center gap-2 px-2.5 py-1.5 text-xs text-slate-500 dark:text-slate-400 bg-slate-100/80 dark:bg-slate-800/70 hover:bg-slate-200/70 dark:hover:bg-slate-800 hover:text-slate-900 dark:hover:text-slate-100 border border-slate-200/80 dark:border-slate-700/70 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Search className="w-3.5 h-3.5 shrink-0" />
+                <span className="hidden md:inline">Quick jump</span>
+                <kbd className="hidden md:inline-block text-[10px] font-mono text-slate-400 dark:text-slate-500 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 rounded px-1">
+                  ⌘K
+                </kbd>
+              </button>
               <PWAInstallButton variant="header" />
               {gmailToken ? (
                 <button
@@ -1043,7 +1077,7 @@ function WorkspaceApp() {
               <button
                 type="button"
                 onClick={() => handleNavigate('create')}
-                className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg shadow-xs whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Plus className="w-3.5 h-3.5" />
                 <span className="hidden sm:inline">New Tracker</span>
@@ -1517,6 +1551,31 @@ function WorkspaceApp() {
 
         {/* Offline Connectivity Indicator */}
         <OfflineIndicator />
+
+        {/* Quick Search & Command Palette (Cmd/Ctrl+K) */}
+        <CommandPalette
+          open={commandPaletteOpen}
+          onClose={() => setCommandPaletteOpen(false)}
+          emails={dashboardData.emails}
+          isDark={isDark}
+          gmailConnected={Boolean(gmailToken)}
+          onNavigate={handleNavigate}
+          onSelectEmail={(id) => setSelectedEmailId(id)}
+          onInspectShift={(shift) => {
+            setShiftFilter(shift);
+            handleNavigate('emails');
+          }}
+          onToggleTheme={() => setIsDark((prev) => !prev)}
+          onSyncOrConnectGmail={() => {
+            if (gmailToken) {
+              void syncRepliesNow();
+            } else {
+              void handleConnectGmail();
+            }
+          }}
+          onExportCsv={() => downloadEmailsCsv(dashboardData.emails)}
+          onOpenSelfViewBlocker={() => setBlockerModalOpen(true)}
+        />
 
         {/* Email Inspection Drawer */}
         <EmailDetailDrawer

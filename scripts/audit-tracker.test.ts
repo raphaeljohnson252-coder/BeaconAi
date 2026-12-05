@@ -1,0 +1,495 @@
+import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import type { SupabaseClient } from '@supabase/supabase-js';
+import {
+  buildStealthPixelHtml,
+  createTrackingApp,
+  detectAutomatedScanner,
+  parseUserAgent,
+  TRANSPARENT_PNG,
+  validateStealthPixelHtml,
+} from '../api/index.ts';
+
+type Row = Record<string, unknown>;
+
+function sha256Hex(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex');
+}
+
+// Lightweight in-memory Supabase query builder for deterministic end-to-end HTTP tests
+class InMemorySupabase {
+  tables: Record<string, Row[]> = {
+    user_profiles: [],
+    connector_keys: [],
+    tracked_emails: [],
+    link_tokens: [],
+    tracking_events: [],
+  };
+  failNextOnTable: Record<string, string | null> = {};
+
+  from(table: string) {
+    const self = this;
+    const filters: Array<(r: Row) => boolean> = [];
+    const orders: Array<{ col: string; ascending: boolean }> = [];
+    let rangeSpec: { from: number; to: number } | null = null;
+    let limitCount: number | null = null;
+    let mode: 'select' | 'insert' | 'update' | 'upsert' = 'select';
+    let payload: Row[] | Row | null = null;
+    let headOnly = false;
+
+    const execute = async (): Promise<{ data: unknown; error: { message: string } | null; count?: number }> => {
+      const forcedErr = self.failNextOnTable[table];
+      if (forcedErr) {
+        self.failNextOnTable[table] = null;
+        return { data: null, error: { message: forcedErr } };
+      }
+      const rows = self.tables[table] || (self.tables[table] = []);
+
+      if (mode === 'insert') {
+        const items = Array.isArray(payload) ? payload : payload ? [payload] : [];
+        for (const item of items) {
+          const record: Row = { ...item };
+          if (table === 'tracking_events' && !record.timestamp) {
+            record.timestamp = new Date().toISOString();
+          }
+          rows.push(record);
+        }
+        return { data: items, error: null };
+      }
+
+      if (mode === 'upsert') {
+        const items = Array.isArray(payload) ? payload : payload ? [payload] : [];
+        for (const item of items) {
+          if (!rows.some((r) => r.id && r.id === item.id)) {
+            rows.push({ ...item });
+          }
+        }
+        return { data: items, error: null };
+      }
+
+      if (mode === 'update') {
+        const patch = (payload || {}) as Row;
+        for (const row of rows) {
+          if (filters.every((fn) => fn(row))) {
+            Object.assign(row, patch);
+          }
+        }
+        return { data: null, error: null };
+      }
+
+      let matched = rows.filter((r) => filters.every((fn) => fn(r)));
+      if (orders.length > 0) {
+        matched = [...matched].sort((a, b) => {
+          for (const ord of orders) {
+            const av = String(a[ord.col] ?? '');
+            const bv = String(b[ord.col] ?? '');
+            if (av !== bv) {
+              return ord.ascending ? av.localeCompare(bv) : bv.localeCompare(av);
+            }
+          }
+          return 0;
+        });
+      }
+      const totalCount = matched.length;
+      if (rangeSpec) {
+        matched = matched.slice(rangeSpec.from, rangeSpec.to + 1);
+      } else if (limitCount !== null) {
+        matched = matched.slice(0, limitCount);
+      }
+      return { data: headOnly ? null : matched, error: null, count: totalCount };
+    };
+
+    const builder: Record<string, unknown> = {
+      select(_cols?: string, opts?: { head?: boolean }) {
+        mode = 'select';
+        headOnly = Boolean(opts?.head);
+        return builder;
+      },
+      insert(data: Row | Row[]) {
+        mode = 'insert';
+        payload = data;
+        return builder;
+      },
+      upsert(data: Row | Row[]) {
+        mode = 'upsert';
+        payload = data;
+        return builder;
+      },
+      update(data: Row) {
+        mode = 'update';
+        payload = data;
+        return builder;
+      },
+      eq(col: string, val: unknown) {
+        filters.push((r) => r[col] === val);
+        return builder;
+      },
+      ilike(col: string, pattern: string) {
+        const unescaped = pattern.replace(/\\([%_\\])/g, '$1').toLowerCase();
+        filters.push((r) => String(r[col] ?? '').toLowerCase() === unescaped);
+        return builder;
+      },
+      in(col: string, vals: unknown[]) {
+        const set = new Set(vals);
+        filters.push((r) => set.has(r[col]));
+        return builder;
+      },
+      gte(col: string, val: string) {
+        filters.push((r) => String(r[col] ?? '') >= val);
+        return builder;
+      },
+      order(col: string, opts?: { ascending?: boolean }) {
+        orders.push({ col, ascending: opts?.ascending !== false });
+        return builder;
+      },
+      range(from: number, to: number) {
+        rangeSpec = { from, to };
+        return builder;
+      },
+      limit(n: number) {
+        limitCount = n;
+        return builder;
+      },
+      async maybeSingle() {
+        const res = await execute();
+        const arr = Array.isArray(res.data) ? res.data : [];
+        return { data: arr[0] ?? null, error: res.error };
+      },
+      then(resolve: (v: unknown) => void, reject?: (e: unknown) => void) {
+        return execute().then(resolve, reject);
+      },
+    };
+    return builder;
+  }
+}
+
+async function runTests(): Promise<void> {
+  delete process.env.APP_URL;
+  delete process.env.TRACKING_BASE_URL;
+  const db = new InMemorySupabase();
+  const key1 = 'bm_live_key_alpha_11111111111111111111';
+  const key2 = 'bm_live_key_rotated_222222222222222222';
+  const otherUserKey = 'bm_live_key_other_33333333333333333333';
+
+  db.tables.connector_keys.push(
+    { key_hash: sha256Hex(key1), owner_uid: 'user_main', revoked: false, last_used_at: null },
+    { key_hash: sha256Hex(key2), owner_uid: 'user_main', revoked: false, last_used_at: null },
+    { key_hash: sha256Hex(otherUserKey), owner_uid: 'user_other', revoked: false, last_used_at: null }
+  );
+
+  const app = createTrackingApp({ supabase: db as unknown as SupabaseClient });
+  const server = http.createServer(app);
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const base = `http://127.0.0.1:${port}`;
+
+  try {
+    // -----------------------------------------------------------------------
+    // TEST 1: Health Check & Error Visibility (Item 6)
+    // -----------------------------------------------------------------------
+    const healthOk = await fetch(`${base}/api/health`);
+    assert.equal(healthOk.status, 200);
+    const healthJson = (await healthOk.json()) as Record<string, unknown>;
+    assert.equal(healthJson.ok, true);
+    assert.equal(healthJson.status, 'healthy');
+    assert.equal(healthJson.storage, 'supabase');
+
+    db.failNextOnTable.tracked_emails = 'simulated connection refused';
+    const healthFail = await fetch(`${base}/api/connect/health`);
+    assert.equal(healthFail.status, 503);
+    const healthFailJson = (await healthFail.json()) as Record<string, unknown>;
+    assert.equal(healthFailJson.ok, false);
+    assert.equal(healthFailJson.status, 'degraded');
+
+    // Structured validation error codes
+    const badReq = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subject: 'Missing recipient' }),
+    });
+    assert.equal(badReq.status, 400);
+    const badReqJson = (await badReq.json()) as Record<string, unknown>;
+    assert.equal(badReqJson.errorCode, 'VALIDATION_MISSING_RECIPIENT');
+    assert.ok(typeof badReqJson.requestId === 'string' && badReqJson.requestId.startsWith('req_'));
+
+    // -----------------------------------------------------------------------
+    // TEST 2: Deliverability Regression Guard (Item 5)
+    // -----------------------------------------------------------------------
+    assert.equal(TRANSPARENT_PNG.length, 74, 'Stealth 2x2 PNG must be 74 bytes');
+    const cleanHtml = buildStealthPixelHtml('https://beaconai-alpha.vercel.app/i/WUJg6yuvQbY-hEEM7Fc.png');
+    assert.equal(validateStealthPixelHtml(cleanHtml).valid, true);
+    assert.equal(
+      validateStealthPixelHtml('<img src="https://beaconai-alpha.vercel.app/t/abc123456789.gif" width="1" height="1" style="display:none;" />').valid,
+      false
+    );
+    assert.equal(
+      validateStealthPixelHtml('<img src="https://beaconai-alpha.vercel.app/i/abc123456789.png" width="2" height="2" style="opacity:0;" />').valid,
+      false
+    );
+
+    // -----------------------------------------------------------------------
+    // TEST 3: Pixel Recording Across curl, Chrome, Safari, Gmail, Apple MPP, HEAD, Scanners (Item 1)
+    // -----------------------------------------------------------------------
+    const createRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'lead@example.com',
+        subject: 'Diagnostic Test',
+        campaign: 'tracker-diagnostic',
+        links: [{ label: 'Site', url: 'https://example.com/offer' }],
+      }),
+    });
+    assert.equal(createRes.status, 201);
+    const tracker = (await createRes.json()) as {
+      id: string;
+      token: string;
+      pixelUrl: string;
+      pixelHtml: string;
+      links: Array<{ trackedUrl: string; originalUrl: string }>;
+    };
+    assert.equal(validateStealthPixelHtml(tracker.pixelHtml).valid, true);
+
+    // Immediate fetches via curl, Chrome, Safari must ALL record views (no 30s self-preview black hole!)
+    for (const ua of [
+      'curl/8.7.1',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36',
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+    ]) {
+      const px = await fetch(tracker.pixelUrl, {
+        headers: { 'User-Agent': ua, Accept: 'image/png,*/*', 'Accept-Language': 'en-US,en;q=0.9' },
+      });
+      assert.equal(px.status, 200);
+      assert.equal(px.headers.get('content-type'), 'image/png');
+      const buf = Buffer.from(await px.arrayBuffer());
+      assert.equal(buf.length, 74);
+    }
+
+    // Gmail Image Proxy & Apple MPP record views and are flagged as proxyViews
+    await fetch(tracker.pixelUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 5.1; rv:11.0) Gecko Firefox/11.0 (via ggpht.com GoogleImageProxy)' },
+    });
+    await fetch(tracker.pixelUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+    });
+
+    // HEAD probe, Proofpoint scanner, and sender cookie must NOT record views
+    const headPx = await fetch(tracker.pixelUrl, { method: 'HEAD' });
+    assert.equal(headPx.status, 200);
+    await fetch(tracker.pixelUrl, { headers: { 'User-Agent': 'Proofpoint-URLDefense/1.0' } });
+    const senderCookieVal = sha256Hex('beaconmail-sender:user_main').slice(0, 24);
+    await fetch(tracker.pixelUrl, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0',
+        Cookie: `bm_sender=${senderCookieVal}`,
+      },
+    });
+
+    // Verify exact pixel counts: 3 direct + 2 proxy = 5 views, 2 proxyViews
+    const diagStatsRes = await fetch(`${base}/api/connect/stats?campaign=tracker-diagnostic`, {
+      headers: { Authorization: `Bearer ${key1}` },
+    });
+    const diagStats = (await diagStatsRes.json()) as {
+      summary: Record<string, number>;
+      emails: Array<Record<string, unknown>>;
+    };
+    assert.equal(diagStats.summary.totalTracked, 1);
+    assert.equal(diagStats.summary.totalViews, 5);
+    assert.equal(diagStats.summary.proxyViews, 2);
+    assert.equal(diagStats.summary.openedEmails, 1);
+    assert.ok(String(diagStats.emails[0].lastOpenedAt).endsWith('Z'), 'lastOpenedAt must be UTC ISO-8601');
+
+    // Verify optional ignoreInitialSeconds still suppresses immediate self-preview when explicitly requested
+    const graceRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'grace@example.com',
+        subject: 'Grace Window Test',
+        campaign: 'grace-test',
+        ignoreInitialSeconds: 30,
+      }),
+    });
+    const graceTracker = (await graceRes.json()) as { pixelUrl: string };
+    await fetch(graceTracker.pixelUrl, { headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0' } });
+    const graceStats = (await (
+      await fetch(`${base}/api/connect/stats?campaign=grace-test`, { headers: { Authorization: `Bearer ${key1}` } })
+    ).json()) as { summary: Record<string, number> };
+    assert.equal(graceStats.summary.totalViews, 0, 'Explicit ignoreInitialSeconds: 30 suppresses immediate self-preview');
+
+    // -----------------------------------------------------------------------
+    // TEST 4: Click Tracking, Scanner Filtering & Repeat Click Dedup (Item 2)
+    // -----------------------------------------------------------------------
+    const trackedUrl = tracker.links[0].trackedUrl;
+
+    // Security scanners & HEAD still receive 302 redirect, but record 0 clicks
+    const scannerRequests: Array<{ method: string; headers: Record<string, string> }> = [
+      { method: 'HEAD', headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0' } },
+      { method: 'GET', headers: { 'User-Agent': 'Mozilla/5.0 Microsoft Office Protocol Discovery' } },
+      { method: 'GET', headers: { 'User-Agent': 'Proofpoint-URLDefense/2.0' } },
+      { method: 'GET', headers: { 'User-Agent': 'Mimecast-TTP-Scanner' } },
+      { method: 'GET', headers: { 'User-Agent': 'Slackbot-LinkExpanding 1.0' } },
+      { method: 'GET', headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0', 'Sec-Purpose': 'prefetch' } },
+    ];
+    for (const scannerReq of scannerRequests) {
+      const scRes = await fetch(trackedUrl, { ...scannerReq, redirect: 'manual' });
+      assert.equal(scRes.status, 302);
+      assert.equal(scRes.headers.get('location'), 'https://example.com/offer');
+    }
+
+    // Real recipient clicks twice rapidly from same IP -> deduplicated to 1 click
+    const click1 = await fetch(trackedUrl, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0', 'X-Forwarded-For': '203.0.113.10' },
+    });
+    assert.equal(click1.status, 302);
+    assert.equal(click1.headers.get('location'), 'https://example.com/offer');
+
+    const click1Dup = await fetch(trackedUrl, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0', 'X-Forwarded-For': '203.0.113.10' },
+    });
+    assert.equal(click1Dup.status, 302);
+
+    // Second distinct IP clicks -> counts as 2nd click (uniqueClicks: 2)
+    const click2 = await fetch(trackedUrl, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 Safari/605.1.15', 'X-Forwarded-For': '203.0.113.22' },
+    });
+    assert.equal(click2.status, 302);
+
+    const postClickStats = (await (
+      await fetch(`${base}/api/connect/stats?campaign=tracker-diagnostic`, {
+        headers: { Authorization: `Bearer ${key1}` },
+      })
+    ).json()) as { summary: Record<string, number>; emails: Array<Record<string, unknown>> };
+    assert.equal(postClickStats.summary.totalClicks, 2, 'Scanners ignored & rapid double-click deduplicated');
+    assert.equal(postClickStats.summary.uniqueClicks, 2);
+    assert.equal(postClickStats.emails[0].status, 'clicked');
+
+    // -----------------------------------------------------------------------
+    // TEST 5: Click-only Email Does NOT Inflate openedEmails (Item 7)
+    // -----------------------------------------------------------------------
+    const clickOnlyCreate = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'clickonly@example.com',
+        subject: 'Click Only',
+        campaign: 'seo-oz-wave',
+        links: [{ label: 'Audit', url: 'https://example.com/audit' }],
+      }),
+    });
+    const clickOnlyTracker = (await clickOnlyCreate.json()) as { links: Array<{ trackedUrl: string }> };
+    await fetch(clickOnlyTracker.links[0].trackedUrl, {
+      redirect: 'manual',
+      headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0', 'X-Forwarded-For': '198.51.100.7' },
+    });
+
+    // Add 3 more emails to seo-oz-wave for campaign summary & pagination tests
+    for (let i = 1; i <= 3; i++) {
+      await fetch(`${base}/api/connect/create-tracker`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key1}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: `prospect${i}@example.com`,
+          subject: `Wave email ${i}`,
+          campaign: 'seo-oz-wave',
+        }),
+      });
+    }
+
+    // -----------------------------------------------------------------------
+    // TEST 6: Campaign-Scoped Summary & Pagination & Ordering (Items 3 & 7)
+    // -----------------------------------------------------------------------
+    const wavePage1 = (await (
+      await fetch(`${base}/api/connect/stats?campaign=seo-oz-wave&limit=2&offset=0`, {
+        headers: { Authorization: `Bearer ${key1}` },
+      })
+    ).json()) as {
+      summary: Record<string, number>;
+      pagination: { total: number; limit: number; offset: number; hasMore: boolean; nextOffset: number | null };
+      count: number;
+      emails: Array<{ id: string; campaign: string; createdAt: string; views: number; clicks: number }>;
+    };
+
+    assert.equal(wavePage1.summary.totalTracked, 4, 'Summary must scope strictly to seo-oz-wave (4, not global 6)');
+    assert.equal(wavePage1.summary.openedEmails, 0, 'Click-only email with 0 views must NOT increment openedEmails');
+    assert.equal(wavePage1.summary.clickedEmails, 1, 'Click-only email increments clickedEmails');
+    assert.equal(wavePage1.summary.engagedEmails, 1, 'Click-only email increments engagedEmails');
+    assert.equal(wavePage1.count, 4);
+    assert.equal(wavePage1.emails.length, 2);
+    assert.equal(wavePage1.pagination.hasMore, true);
+    assert.equal(wavePage1.pagination.nextOffset, 2);
+
+    const wavePage2 = (await (
+      await fetch(`${base}/api/connect/stats?campaign=seo-oz-wave&limit=2&offset=2`, {
+        headers: { Authorization: `Bearer ${key1}` },
+      })
+    ).json()) as typeof wavePage1;
+
+    assert.equal(wavePage2.emails.length, 2);
+    assert.equal(wavePage2.pagination.hasMore, false);
+    assert.equal(wavePage2.pagination.nextOffset, null);
+
+    const allWaveIds = [...wavePage1.emails, ...wavePage2.emails].map((e) => e.id);
+    assert.equal(new Set(allWaveIds).size, 4, 'Pagination must cover all 4 unique items with zero overlap');
+
+    // Verify deterministic descending createdAt order + UTC ISO-8601 format
+    const allWave = [...wavePage1.emails, ...wavePage2.emails];
+    for (let i = 0; i < allWave.length; i++) {
+      assert.ok(allWave[i].createdAt.endsWith('Z'), 'createdAt must be UTC ISO-8601');
+      if (i > 0) {
+        assert.ok(allWave[i - 1].createdAt >= allWave[i].createdAt, 'Must be sorted createdAt DESC');
+      }
+    }
+
+    // -----------------------------------------------------------------------
+    // TEST 7: API Key Rotation Preserves Account History + Tenant Isolation (Item 4)
+    // -----------------------------------------------------------------------
+    // Revoke key1 (simulating key rotation on 2026-12-02)
+    db.tables.connector_keys[0].revoked = true;
+
+    const revokedRes = await fetch(`${base}/api/connect/stats`, {
+      headers: { Authorization: `Bearer ${key1}` },
+    });
+    assert.equal(revokedRes.status, 401);
+    const revokedJson = (await revokedRes.json()) as Record<string, unknown>;
+    assert.equal(revokedJson.errorCode, 'AUTH_INVALID_KEY');
+
+    // New rotated key2 for same account MUST still see all 6 trackers & full open/click history!
+    const rotatedStats = (await (
+      await fetch(`${base}/api/connect/stats`, {
+        headers: { Authorization: `Bearer ${key2}` },
+      })
+    ).json()) as { summary: Record<string, number>; count: number };
+    assert.equal(rotatedStats.summary.totalTracked, 6, 'Rotated API key must preserve all account trackers');
+    assert.equal(rotatedStats.summary.totalViews, 5);
+    assert.equal(rotatedStats.summary.totalClicks, 3);
+
+    // Different account key must see 0 trackers (strict isolation)
+    const otherStats = (await (
+      await fetch(`${base}/api/connect/stats`, {
+        headers: { Authorization: `Bearer ${otherUserKey}` },
+      })
+    ).json()) as { summary: Record<string, number> };
+    assert.equal(otherStats.summary.totalTracked, 0, 'Other accounts must never see user_main trackers');
+
+    // Quick unit checks on UA parser & scanner detector
+    assert.equal(parseUserAgent('GoogleImageProxy').isProxy, true);
+    assert.equal(parseUserAgent('Mozilla/5.0').client, 'Apple Mail Privacy Proxy');
+    assert.equal(detectAutomatedScanner('curl/8.7.1', 'GET').isScanner, false);
+    assert.equal(detectAutomatedScanner('Proofpoint/1.0', 'GET').isScanner, true);
+
+    console.log('ALL 7 AUDIT & REGRESSION TESTS PASSED (100% GREEN)');
+  } finally {
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+  }
+}
+
+runTests().catch((err) => {
+  console.error('AUDIT TEST FAILED:', err);
+  process.exit(1);
+});
