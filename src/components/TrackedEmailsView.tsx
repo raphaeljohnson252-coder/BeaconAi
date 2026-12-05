@@ -161,10 +161,30 @@ export function TrackedEmailsView({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-5">
+      {/* Editorial View Header */}
+      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-0.5">
+        <div>
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Tracked emails
+          </h2>
+          <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+            Delivery status, recipient views, link clicks, and Lagos shift attribution
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onNavigateCreate}
+          className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white rounded-lg whitespace-nowrap shrink-0 self-start sm:self-auto cursor-pointer"
+        >
+          <Plus className="w-3.5 h-3.5" />
+          New Tracker
+        </button>
+      </div>
+
       {/* Subtle prompt if Gmail delivery sync isn't connected yet */}
       {!gmailConnected && emails.length > 0 && (
-        <div className="surface-card rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
+        <div className="surface-card rounded-2xl px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
           <p className="text-slate-600 dark:text-slate-300">
             Connect Gmail to automatically see whether each message <span className="font-semibold text-slate-900 dark:text-white">Sent</span>,{' '}
             <span className="font-semibold text-slate-900 dark:text-white">Not Sent</span>,{' '}
@@ -183,7 +203,7 @@ export function TrackedEmailsView({
       )}
 
       {/* Filter Toolbar */}
-      <div className="surface-card rounded-xl p-3.5 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+      <div className="surface-card rounded-2xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
         <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1 min-w-0">
           <div className="relative flex-1 min-w-[220px] max-w-sm">
             <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -303,9 +323,9 @@ export function TrackedEmailsView({
       </div>
 
       {/* Data Grid */}
-      <div className="surface-card rounded-xl overflow-hidden">
+      <div className="surface-card rounded-2xl overflow-hidden">
         {emails.length === 0 ? (
-          <div className="px-6 py-14 text-center">
+          <div className="px-6 py-16 text-center">
             <Eye className="w-7 h-7 text-slate-300 dark:text-slate-600 mx-auto" />
             <h3 className="mt-3 text-sm font-semibold text-slate-900 dark:text-white">No tracked emails yet</h3>
             <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-md mx-auto">
@@ -314,7 +334,7 @@ export function TrackedEmailsView({
             <button
               type="button"
               onClick={onNavigateCreate}
-              className="btn-press mt-4 inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-lg cursor-pointer"
+              className="btn-primary-polish mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-medium text-white rounded-lg cursor-pointer"
             >
               <Plus className="w-3.5 h-3.5" />
               Create First Tracker

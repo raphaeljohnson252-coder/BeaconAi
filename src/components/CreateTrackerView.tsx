@@ -34,7 +34,7 @@ interface LinkDraft {
 }
 
 const INPUT_CLASS =
-  'w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500';
+  'w-full px-3 py-2 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500 transition-colors';
 
 export function CreateTrackerView({
   onCreateSingle,
@@ -196,7 +196,9 @@ export function CreateTrackerView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <h2 className="text-lg font-semibold text-slate-900 dark:text-white">Create email tracking pixel</h2>
+          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            Create email tracking pixel
+          </h2>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
             Generate a deliverability-safe 2×2 transparent PNG tracker, optional tracked links, and a Muse AI prompt snippet.
           </p>
@@ -254,7 +256,7 @@ export function CreateTrackerView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleCreateSingle}
-            className="lg:col-span-6 surface-card rounded-xl p-6 space-y-5"
+            className="lg:col-span-6 surface-card rounded-2xl p-6 space-y-5"
           >
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div>
@@ -385,14 +387,14 @@ export function CreateTrackerView({
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="btn-primary-polish px-4 py-2 text-sm font-medium text-white disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {submitting ? 'Generating...' : 'Generate Tracking Pixel'}
               </button>
             </div>
           </form>
 
-          <div className="lg:col-span-6 surface-card rounded-xl p-6">
+          <div className="lg:col-span-6 surface-card rounded-2xl p-6">
             {!createdSingle ? (
               <div className="py-12 text-center">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
@@ -532,7 +534,7 @@ export function CreateTrackerView({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
           <form
             onSubmit={handleCreateBatch}
-            className="lg:col-span-6 surface-card rounded-xl p-6 space-y-4"
+            className="lg:col-span-6 surface-card rounded-2xl p-6 space-y-4"
           >
             <div>
               <label htmlFor="batchRecipients" className="block text-xs font-medium text-slate-700 dark:text-slate-300 mb-1.5">
@@ -612,14 +614,14 @@ export function CreateTrackerView({
               <button
                 type="submit"
                 disabled={submitting}
-                className="px-4 py-2 text-sm font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-md transition-colors cursor-pointer"
+                className="btn-primary-polish px-4 py-2 text-sm font-medium text-white disabled:opacity-50 rounded-lg cursor-pointer"
               >
                 {submitting ? 'Generating batch...' : 'Generate Batch Pixels'}
               </button>
             </div>
           </form>
 
-          <div className="lg:col-span-6 surface-card rounded-xl p-6">
+          <div className="lg:col-span-6 surface-card rounded-2xl p-6">
             {!createdBatch ? (
               <div className="py-12 text-center">
                 <p className="text-sm font-semibold text-slate-800 dark:text-slate-200">
@@ -641,7 +643,7 @@ export function CreateTrackerView({
                   <button
                     type="button"
                     onClick={downloadBatchCsv}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md transition-colors cursor-pointer"
+                    className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white rounded-lg cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5" />
                     Download CSV

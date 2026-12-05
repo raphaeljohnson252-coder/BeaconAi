@@ -183,7 +183,7 @@ export function EmailDetailDrawer({
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}
           transition={{ duration: 0.18 }}
-          className="fixed inset-0 z-50 flex justify-end bg-slate-950/50 backdrop-blur-[2px]"
+          className="fixed inset-0 z-50 flex justify-end bg-slate-950/55 backdrop-blur-xs"
           role="dialog"
           aria-modal="true"
           aria-label="Tracked email details"
@@ -195,11 +195,11 @@ export function EmailDetailDrawer({
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
             transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
-            className="w-full max-w-xl bg-white dark:bg-[#0F1624] h-full border-l border-slate-200 dark:border-slate-800 flex flex-col overflow-hidden shadow-2xl"
+            className="w-full max-w-xl bg-white dark:bg-[#0D1422] h-full border-l border-slate-200/90 dark:border-slate-800/90 flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             {/* Header */}
-            <div className="px-6 py-4 border-b border-slate-200 dark:border-slate-800 flex items-start justify-between gap-4">
+            <div className="px-6 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex items-start justify-between gap-4">
               <div className="min-w-0">
                 <h2 className="text-base font-semibold text-slate-900 dark:text-white truncate">{email.subject}</h2>
                 <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-slate-500 dark:text-slate-400">
@@ -292,26 +292,26 @@ export function EmailDetailDrawer({
               ) : null}
 
               {/* 4-Metric Strip */}
-              <div className="grid grid-cols-4 divide-x divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                <div className="p-3">
+              <div className="grid grid-cols-4 divide-x divide-slate-200/80 dark:divide-slate-800/90 border border-slate-200/90 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/35 rounded-xl overflow-hidden">
+                <div className="p-3.5">
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Views</p>
                   <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                     {email.validOpenCount}
                   </p>
                 </div>
-                <div className="p-3">
+                <div className="p-3.5">
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Unique</p>
                   <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                     {email.uniqueViewerCount}
                   </p>
                 </div>
-                <div className="p-3">
+                <div className="p-3.5">
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Clicks</p>
                   <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-slate-900 dark:text-white">
                     {email.totalClickCount}
                   </p>
                 </div>
-                <div className="p-3">
+                <div className="p-3.5">
                   <p className="text-[11px] font-medium text-slate-500 dark:text-slate-400">Replies</p>
                   <p className="mt-1 text-xl font-semibold font-mono tabular-nums text-violet-700 dark:text-violet-400">
                     {email.replyCount}
@@ -323,7 +323,7 @@ export function EmailDetailDrawer({
                 <button
                   type="button"
                   onClick={() => handleCopy('prompt', email.musePrompt)}
-                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md cursor-pointer"
+                  className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white rounded-lg cursor-pointer"
                 >
                   {copiedKey === 'prompt' ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
                   {copiedKey === 'prompt' ? 'Copied Prompt' : 'Copy Muse AI Prompt'}

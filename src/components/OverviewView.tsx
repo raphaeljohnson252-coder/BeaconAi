@@ -319,7 +319,7 @@ export function OverviewView({
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, delay: 0.09, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-7 surface-card rounded-xl overflow-hidden"
+          className="lg:col-span-7 surface-card rounded-2xl overflow-hidden"
         >
           <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3">
             <div>
@@ -439,7 +439,7 @@ export function OverviewView({
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
           transition={{ duration: 0.28, delay: 0.12, ease: [0.16, 1, 0.3, 1] }}
-          className="lg:col-span-5 surface-card rounded-xl divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden"
+          className="lg:col-span-5 surface-card rounded-2xl divide-y divide-slate-200/80 dark:divide-slate-800/80 overflow-hidden"
         >
           {/* Live Gmail Sending Quota & Delivery Status */}
           <div className="p-5 space-y-3.5">
@@ -547,7 +547,7 @@ export function OverviewView({
                           href={`https://console.cloud.google.com/apis/library/gmail.googleapis.com?project=${encodeURIComponent(FIREBASE_PROJECT_ID)}`}
                           target="_blank"
                           rel="noopener noreferrer"
-                          className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md whitespace-nowrap"
+                          className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white rounded-lg whitespace-nowrap"
                         >
                           <ExternalLink className="w-3.5 h-3.5" />
                           Enable Gmail API (1-Click)
@@ -585,7 +585,7 @@ export function OverviewView({
                 <button
                   type="button"
                   onClick={() => void onConnectGmail()}
-                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 rounded-md whitespace-nowrap cursor-pointer"
+                  className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white rounded-lg whitespace-nowrap cursor-pointer"
                 >
                   <Mail className="w-3.5 h-3.5" />
                   Connect Gmail Delivery Monitor

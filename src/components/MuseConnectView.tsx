@@ -150,8 +150,17 @@ export function MuseConnectView({
 
   return (
     <div className="space-y-6 max-w-5xl">
+      <div>
+        <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+          Muse AI &amp; tracking settings
+        </h2>
+        <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400">
+          Manage your custom tracking domain, personal connector API keys, and OpenAPI schema.
+        </p>
+      </div>
+
       {/* 1. Deliverability & Custom Tracking Domain */}
-      <section className="surface-card rounded-xl p-5 sm:p-6 space-y-5">
+      <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
@@ -248,7 +257,7 @@ export function MuseConnectView({
             <button
               type="submit"
               disabled={savingConfig}
-              className="btn-press px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+              className="btn-primary-polish px-4 py-2 text-xs font-medium text-white disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
               {savingConfig ? 'Saving...' : 'Save Settings'}
             </button>
@@ -257,7 +266,7 @@ export function MuseConnectView({
       </section>
 
       {/* 2. API Keys for Muse AI Custom Connector */}
-      <section className="surface-card rounded-xl p-5 sm:p-6 space-y-5">
+      <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">2. Muse AI connector API keys</h2>
@@ -288,7 +297,7 @@ export function MuseConnectView({
           <button
             type="submit"
             disabled={creatingKey}
-            className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="btn-primary-polish inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Plus className="w-3.5 h-3.5" />
             {creatingKey ? 'Generating...' : 'Generate API Key'}
@@ -378,7 +387,7 @@ export function MuseConnectView({
       </section>
 
       {/* 3. Tabbed Muse AI Setup & Endpoint Verifier */}
-      <section className="surface-card rounded-xl p-5 sm:p-6 space-y-5">
+      <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">3. Muse AI integration reference</h2>
@@ -520,7 +529,7 @@ export function MuseConnectView({
       </section>
 
       {/* 4. Deliverability & Mail Client Reference */}
-      <section className="surface-card rounded-xl p-5 sm:p-6">
+      <section className="surface-card rounded-2xl p-5 sm:p-6">
         <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
           4. Deliverability &amp; mail client accuracy
         </h2>
