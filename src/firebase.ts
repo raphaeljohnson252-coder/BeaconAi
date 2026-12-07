@@ -15,9 +15,10 @@ for (const scope of GMAIL_SCOPES) {
   googleProvider.addScope(scope);
 }
 
-// Session-scoped Gmail OAuth access token cache (survives tab reload, cleared on sign-out or tab close)
+// Persistent Gmail OAuth access token cache (survives refreshes & reopened tabs for Google's 1h token lifetime, cleared on sign-out)
 const GMAIL_TOKEN_STORAGE_KEY = 'beaconmail-gmail-session';
-const GMAIL_TOKEN_TTL_MS = 50 * 60 * 1000;
+const GMAIL_CONNECTED_BEFORE_PREFIX = 'beaconmail-gmail-linked:';
+const GMAIL_TOKEN_TTL_MS = 55 * 60 * 1000;
 
 interface StoredGmailSession {
   uid: string;
@@ -36,7 +37,9 @@ function notifyTokenListeners(token: string | null) {
 
 function readStoredGmailSession(): StoredGmailSession | null {
   try {
-    const raw = sessionStorage.getItem(GMAIL_TOKEN_STORAGE_KEY);
+    const raw =
+      localStorage.getItem(GMAIL_TOKEN_STORAGE_KEY) ||
+      sessionStorage.getItem(GMAIL_TOKEN_STORAGE_KEY);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as Partial<StoredGmailSession>;
     if (
@@ -48,6 +51,7 @@ function readStoredGmailSession(): StoredGmailSession | null {
     ) {
       return { uid: parsed.uid, token: parsed.token, expiresAt: parsed.expiresAt };
     }
+    localStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
     return null;
   } catch {
@@ -62,7 +66,9 @@ function writeStoredGmailSession(uid: string, token: string): void {
       token,
       expiresAt: Date.now() + GMAIL_TOKEN_TTL_MS,
     };
-    sessionStorage.setItem(GMAIL_TOKEN_STORAGE_KEY, JSON.stringify(payload));
+    localStorage.setItem(GMAIL_TOKEN_STORAGE_KEY, JSON.stringify(payload));
+    localStorage.setItem(`${GMAIL_CONNECTED_BEFORE_PREFIX}${uid}`, '1');
+    sessionStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
   } catch {
     // Ignore storage errors (e.g. private browsing restrictions)
   }
@@ -70,9 +76,18 @@ function writeStoredGmailSession(uid: string, token: string): void {
 
 function removeStoredGmailSession(): void {
   try {
+    localStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
     sessionStorage.removeItem(GMAIL_TOKEN_STORAGE_KEY);
   } catch {
     // Ignore storage errors
+  }
+}
+
+export function hasLinkedGmailPreviously(uid: string): boolean {
+  try {
+    return localStorage.getItem(`${GMAIL_CONNECTED_BEFORE_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
   }
 }
 
@@ -123,14 +138,22 @@ export async function signInWithGoogleBasic(): Promise<User> {
 }
 
 export async function signInWithGoogleAndGmail(
-  forceConsent = false
+  forceConsent = false,
+  loginHint?: string
 ): Promise<{ user: User; accessToken: string | null }> {
   const provider = new GoogleAuthProvider();
   for (const scope of GMAIL_SCOPES) {
     provider.addScope(scope);
   }
+  const params: Record<string, string> = {};
   if (forceConsent) {
-    provider.setCustomParameters({ prompt: 'consent select_account' });
+    params.prompt = 'consent select_account';
+  }
+  if (loginHint && loginHint.includes('@')) {
+    params.login_hint = loginHint;
+  }
+  if (Object.keys(params).length > 0) {
+    provider.setCustomParameters(params);
   }
   const result = await signInWithPopup(auth, provider);
   const credential = GoogleAuthProvider.credentialFromResult(result);

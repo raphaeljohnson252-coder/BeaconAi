@@ -8,6 +8,7 @@ import {
   createTrackingApp,
   detectAutomatedScanner,
   parseUserAgent,
+  SAFE_NO_PIXEL_URL,
   TRANSPARENT_PNG,
   validateStealthPixelHtml,
 } from '../api/index.ts';
@@ -61,12 +62,20 @@ class InMemorySupabase {
 
       if (mode === 'upsert') {
         const items = Array.isArray(payload) ? payload : payload ? [payload] : [];
+        const saved: Row[] = [];
         for (const item of items) {
-          if (!rows.some((r) => r.id && r.id === item.id)) {
-            rows.push({ ...item });
+          const existing = rows.find(
+            (r) => (r.id && r.id === item.id) || (r.uid && r.uid === item.uid)
+          );
+          if (existing) {
+            saved.push(existing);
+          } else {
+            const copy = { ...item };
+            rows.push(copy);
+            saved.push(copy);
           }
         }
-        return { data: items, error: null };
+        return { data: saved, error: null };
       }
 
       if (mode === 'update') {
@@ -103,7 +112,9 @@ class InMemorySupabase {
 
     const builder: Record<string, unknown> = {
       select(_cols?: string, opts?: { head?: boolean }) {
-        mode = 'select';
+        if (mode !== 'insert' && mode !== 'upsert' && mode !== 'update') {
+          mode = 'select';
+        }
         headOnly = Boolean(opts?.head);
         return builder;
       },
@@ -157,6 +168,11 @@ class InMemorySupabase {
         const arr = Array.isArray(res.data) ? res.data : [];
         return { data: arr[0] ?? null, error: res.error };
       },
+      async single() {
+        const res = await execute();
+        const arr = Array.isArray(res.data) ? res.data : [];
+        return { data: arr[0] ?? null, error: res.error };
+      },
       then(resolve: (v: unknown) => void, reject?: (e: unknown) => void) {
         return execute().then(resolve, reject);
       },
@@ -173,13 +189,44 @@ async function runTests(): Promise<void> {
   const key2 = 'bm_live_key_rotated_222222222222222222';
   const otherUserKey = 'bm_live_key_other_33333333333333333333';
 
+  const profileUserKey = 'bm_live_key_prof_44444444444444444444';
+  const safeUserKey = 'bm_live_key_safe_55555555555555555555';
+
   db.tables.connector_keys.push(
     { key_hash: sha256Hex(key1), owner_uid: 'user_main', revoked: false, last_used_at: null },
     { key_hash: sha256Hex(key2), owner_uid: 'user_main', revoked: false, last_used_at: null },
-    { key_hash: sha256Hex(otherUserKey), owner_uid: 'user_other', revoked: false, last_used_at: null }
+    { key_hash: sha256Hex(otherUserKey), owner_uid: 'user_other', revoked: false, last_used_at: null },
+    { key_hash: sha256Hex(profileUserKey), owner_uid: 'user_profile', revoked: false, last_used_at: null },
+    { key_hash: sha256Hex(safeUserKey), owner_uid: 'user_safe', revoked: false, last_used_at: null }
   );
 
-  const app = createTrackingApp({ supabase: db as unknown as SupabaseClient });
+  db.tables.user_profiles.push(
+    {
+      uid: 'user_profile',
+      email: 'profile@example.com',
+      display_name: 'Profile User',
+      custom_base_url: '',
+      ignore_initial_seconds: 30,
+    },
+    {
+      uid: 'user_safe',
+      email: 'safe@example.com',
+      display_name: 'Safe Mode User',
+      custom_base_url: SAFE_NO_PIXEL_URL,
+      ignore_initial_seconds: 30,
+    }
+  );
+
+  const app = createTrackingApp({
+    supabase: db as unknown as SupabaseClient,
+    verifyUser: async (req) => {
+      const token = (req.header('authorization') || '').replace(/^Bearer\s+/i, '').trim();
+      if (token === 'fb_token_heavy') {
+        return { uid: 'user_heavy', email: 'heavy@example.com', displayName: 'Heavy Sender' };
+      }
+      return null;
+    },
+  });
   const server = http.createServer(app);
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
   const { port } = server.address() as AddressInfo;
@@ -483,7 +530,93 @@ async function runTests(): Promise<void> {
     assert.equal(detectAutomatedScanner('curl/8.7.1', 'GET').isScanner, false);
     assert.equal(detectAutomatedScanner('Proofpoint/1.0', 'GET').isScanner, true);
 
-    console.log('ALL 7 AUDIT & REGRESSION TESTS PASSED (100% GREEN)');
+    // -----------------------------------------------------------------------
+    // TEST 8: >1,000-Message Bootstrap Pagination, Profile Grace Window, & Safe Mode
+    // -----------------------------------------------------------------------
+    // 8a. Seed 1,250 emails for user_heavy and verify /api/workspace/bootstrap returns ALL 1,250
+    const baseTime = Date.parse('2026-12-01T00:00:00.000Z');
+    for (let i = 0; i < 1250; i++) {
+      db.tables.tracked_emails.push({
+        id: `em_heavy_${String(i).padStart(4, '0')}`,
+        owner_uid: 'user_heavy',
+        token: `tok_heavy_${i}`,
+        recipient: `lead${i}@example.com`,
+        recipient_name: `Lead ${i}`,
+        subject: `Outreach #${i}`,
+        campaign: 'Scale Wave',
+        notes: '',
+        source: 'muse-api',
+        links: [],
+        connector_key_hash: '',
+        ignore_initial_seconds: 30,
+        created_at: new Date(baseTime + i * 1000).toISOString(),
+      });
+    }
+    const bootRes = await fetch(`${base}/api/workspace/bootstrap`, {
+      headers: { Authorization: 'Bearer fb_token_heavy' },
+    });
+    assert.equal(bootRes.status, 200);
+    const bootJson = (await bootRes.json()) as { emails: Array<{ id: string }> };
+    assert.equal(bootJson.emails.length, 1250, 'Workspace bootstrap must paginate beyond 1,000 tracked emails');
+
+    // 8b. Profile ignore_initial_seconds (30s) suppresses immediate false 10:11 post-send views
+    const profCreateRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${profileUserKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'instant@example.com',
+        subject: 'Profile Grace Check',
+        campaign: 'profile-grace',
+      }),
+    });
+    assert.equal(profCreateRes.status, 201);
+    const profTracker = (await profCreateRes.json()) as { pixelUrl: string; safeMode: boolean };
+    assert.equal(profTracker.safeMode, false);
+    await fetch(profTracker.pixelUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 Chrome/130.0.0.0' },
+    });
+    const profStats = (await (
+      await fetch(`${base}/api/connect/stats?campaign=profile-grace`, {
+        headers: { Authorization: `Bearer ${profileUserKey}` },
+      })
+    ).json()) as { summary: Record<string, number> };
+    assert.equal(
+      profStats.summary.totalViews,
+      0,
+      'User profile ignore_initial_seconds (30s) must filter immediate post-send preview fetches'
+    );
+
+    // 8c. Safe Delivery Mode (No Pixel) logs the tracker cleanly with empty pixelHtml & unwrapped links
+    const safeCreateRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${safeUserKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'strict@corp.example.com',
+        subject: 'Zero-Pixel Outreach',
+        campaign: 'safe-mode-wave',
+        links: [{ label: 'Deck', url: 'https://example.com/deck' }],
+      }),
+    });
+    assert.equal(safeCreateRes.status, 201);
+    const safeTracker = (await safeCreateRes.json()) as {
+      safeMode: boolean;
+      pixelUrl: string;
+      pixelHtml: string;
+      links: Array<{ trackedUrl: string; originalUrl: string }>;
+    };
+    assert.equal(safeTracker.safeMode, true);
+    assert.equal(safeTracker.pixelUrl, '');
+    assert.equal(safeTracker.pixelHtml, '');
+    assert.equal(safeTracker.links[0].trackedUrl, 'https://example.com/deck');
+
+    const safeStats = (await (
+      await fetch(`${base}/api/connect/stats?campaign=safe-mode-wave`, {
+        headers: { Authorization: `Bearer ${safeUserKey}` },
+      })
+    ).json()) as { summary: Record<string, number> };
+    assert.equal(safeStats.summary.totalTracked, 1, 'Safe Mode sends must still be counted in stats & shifts');
+
+    console.log('ALL 8 AUDIT & REGRESSION TESTS PASSED (100% GREEN)');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

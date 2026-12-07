@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertOctagon,
@@ -14,6 +15,7 @@ import {
   Plug,
   Plus,
   RefreshCw,
+  Shield,
   ShieldCheck,
 } from 'lucide-react';
 import { FIREBASE_PROJECT_ID } from '../firebase';
@@ -26,11 +28,14 @@ import { AnimatedCounter } from './AnimatedCounter';
 interface OverviewViewProps {
   data: DashboardPayload;
   gmailConnected: boolean;
+  gmailPreviouslyLinked: boolean;
+  gmailLastSyncedAt: string | null;
   gmailQuota: GmailQuotaStatus | null;
   gmailSyncError?: string | null;
   syncingReplies: boolean;
   onConnectGmail: () => Promise<void>;
   onSyncReplies: () => Promise<void>;
+  onToggleSafeMode: (enabled: boolean) => Promise<void>;
   onOpenSelfViewBlocker: () => void;
   onNavigate: (tab: 'overview' | 'emails' | 'create' | 'muse' | 'links') => void;
   onInspectShift: (shift: WorkShift) => void;
@@ -50,20 +55,36 @@ function isSharedVercelHost(url: string): boolean {
 export function OverviewView({
   data,
   gmailConnected,
+  gmailPreviouslyLinked,
+  gmailLastSyncedAt,
   gmailQuota,
   gmailSyncError,
   syncingReplies,
   onConnectGmail,
   onSyncReplies,
+  onToggleSafeMode,
   onOpenSelfViewBlocker,
   onNavigate,
   onInspectShift,
   onSelectEmail,
   onExportCsv,
 }: OverviewViewProps) {
+  const [togglingSafeMode, setTogglingSafeMode] = useState(false);
   const { metrics, dailySeries, recentActivity } = data;
-  const usingSharedHost = isSharedVercelHost(data.config.effectiveBaseUrl);
+  const safeMode = data.config.safeNoPixelMode;
+  const usingSharedHost = !safeMode && isSharedVercelHost(data.config.effectiveBaseUrl);
+  const hasGmailData = gmailConnected || Boolean(gmailQuota);
   const totalFailed = metrics.bouncedEmails + metrics.rateLimitedEmails;
+
+  async function handleSwitchMode(enableSafe: boolean) {
+    if (togglingSafeMode || enableSafe === safeMode) return;
+    setTogglingSafeMode(true);
+    try {
+      await onToggleSafeMode(enableSafe);
+    } finally {
+      setTogglingSafeMode(false);
+    }
+  }
 
   const quotaRatio = gmailQuota
     ? Math.min(1, gmailQuota.sentLast24h / Math.max(1, gmailQuota.dailyLimit))
@@ -89,15 +110,24 @@ export function OverviewView({
               {data.campaigns.length} {data.campaigns.length === 1 ? 'campaign' : 'campaigns'}
             </span>
             <span aria-hidden="true">·</span>
-            <span>Stealth 2×2 PNG active</span>
-            {gmailConnected && (
+            <span className={safeMode ? 'text-emerald-700 dark:text-emerald-400 font-medium' : undefined}>
+              {safeMode ? 'Safe Delivery Mode (No Pixel)' : 'Stealth 2×2 PNG active'}
+            </span>
+            {gmailConnected ? (
               <>
                 <span aria-hidden="true">·</span>
                 <span className="text-emerald-700 dark:text-emerald-400 font-medium">
                   Gmail delivery monitor synced
                 </span>
               </>
-            )}
+            ) : gmailLastSyncedAt ? (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-slate-500 dark:text-slate-400">
+                  Gmail synced {formatRelativeTime(gmailLastSyncedAt)}
+                </span>
+              </>
+            ) : null}
           </p>
         </div>
         <button
@@ -128,7 +158,7 @@ export function OverviewView({
           >
             <div className="relative z-10 flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked &amp; delivery</p>
-              {gmailConnected && (
+              {hasGmailData && (
                 <span
                   className={`text-[11px] font-mono tabular-nums font-medium ${
                     totalFailed > 0
@@ -151,7 +181,7 @@ export function OverviewView({
               )}
             </div>
             <p className="relative z-10 mt-2.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-              {gmailConnected
+              {hasGmailData
                 ? `${metrics.sentConfirmed} sent · ${metrics.notSentCount} not sent`
                 : `Across ${data.campaigns.length} ${data.campaigns.length === 1 ? 'campaign' : 'campaigns'}`}
             </p>
@@ -166,8 +196,17 @@ export function OverviewView({
           >
             <div className="relative z-10 flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
-              <span className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500">
-                {metrics.totalViews} views
+              <span
+                className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500"
+                title={
+                  metrics.proxyViews > 0
+                    ? `${Math.max(0, metrics.totalViews - metrics.proxyViews)} direct opens, ${metrics.proxyViews} via Gmail/Apple image proxy`
+                    : `${metrics.totalViews} total views`
+                }
+              >
+                {metrics.proxyViews > 0
+                  ? `${Math.max(0, metrics.totalViews - metrics.proxyViews)} direct · ${metrics.proxyViews} proxy`
+                  : `${metrics.totalViews} views`}
               </span>
             </div>
             <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
@@ -211,7 +250,7 @@ export function OverviewView({
                   onClick={() => void onConnectGmail()}
                   className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
                 >
-                  Connect Gmail
+                  {gmailPreviouslyLinked ? 'Re-sync Gmail' : 'Connect Gmail'}
                 </button>
               )}
             </div>
@@ -469,9 +508,25 @@ export function OverviewView({
               )}
             </div>
 
-            {gmailConnected && gmailQuota ? (
+            {gmailQuota ? (
               <div className="space-y-3">
-                {gmailSyncError && (
+                {!gmailConnected && (
+                  <div className="flex items-center justify-between gap-2 text-[11px] text-amber-800 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-lg px-3 py-2">
+                    <span className="leading-snug">
+                      {gmailLastSyncedAt
+                        ? `Last synced ${formatRelativeTime(gmailLastSyncedAt)} · Google OAuth refreshes hourly`
+                        : 'Google OAuth session expired (1h limit)'}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => void onConnectGmail()}
+                      className="font-semibold text-amber-950 dark:text-amber-200 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Re-sync
+                    </button>
+                  </div>
+                )}
+                {gmailSyncError && gmailConnected && (
                   <p className="text-[11px] text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-md px-2.5 py-1.5 leading-relaxed">
                     {gmailSyncError}
                   </p>
@@ -579,50 +634,115 @@ export function OverviewView({
                   </p>
                 )}
                 <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                  Connect Gmail to verify whether every tracked email actually sent, catch 5.7.1 bounces automatically,
-                  and monitor your 24-hour Gmail sending limit in real time.
+                  {gmailPreviouslyLinked
+                    ? 'Your Google browser session expired after 60 minutes. Click once to refresh live bounce, quota, and reply tracking.'
+                    : 'Connect Gmail to verify whether every tracked email actually sent, catch 5.7.1 bounces automatically, and monitor your 24-hour Gmail sending limit in real time.'}
                 </p>
                 <button
                   type="button"
                   onClick={() => void onConnectGmail()}
                   className="btn-primary-polish inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-medium text-white rounded-lg whitespace-nowrap cursor-pointer"
                 >
-                  <Mail className="w-3.5 h-3.5" />
-                  Connect Gmail Delivery Monitor
+                  {gmailPreviouslyLinked ? (
+                    <RefreshCw className="w-3.5 h-3.5" />
+                  ) : (
+                    <Mail className="w-3.5 h-3.5" />
+                  )}
+                  {gmailPreviouslyLinked ? 'Re-sync Gmail Session' : 'Connect Gmail Delivery Monitor'}
                 </button>
               </div>
             )}
           </div>
 
-          {/* Tracker Domain Health */}
+          {/* Delivery Protection & Tracking Domain */}
           <div className="p-5 space-y-3">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-semibold text-slate-900 dark:text-white">Active tracking domain</h3>
-              <span className="text-[11px] font-mono text-emerald-700 dark:text-emerald-400 font-medium">
-                Stealth 2×2 PNG
+              <div className="inline-flex items-center gap-1.5">
+                <Shield className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                <h3 className="text-xs font-semibold text-slate-900 dark:text-white">Delivery protection</h3>
+              </div>
+              <span
+                className={`text-[11px] font-mono font-medium ${
+                  safeMode
+                    ? 'text-emerald-700 dark:text-emerald-400'
+                    : usingSharedHost
+                      ? 'text-amber-700 dark:text-amber-400'
+                      : 'text-emerald-700 dark:text-emerald-400'
+                }`}
+              >
+                {safeMode ? 'No Pixel · Max Inbox' : 'Stealth 2×2 PNG'}
               </span>
             </div>
-            <code className="block font-mono text-xs text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-3 py-2 break-all">
-              {data.config.effectiveBaseUrl}
-            </code>
-            {usingSharedHost ? (
-              <div className="flex items-start justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
-                <span className="leading-relaxed">
-                  Using shared host. Add a custom subdomain for maximum Microsoft 365 inbox placement.
+
+            {/* 1-Click Delivery Mode Switch (zero API key change) */}
+            <div
+              role="group"
+              aria-label="Tracking delivery mode"
+              className="grid grid-cols-2 p-0.5 bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-lg"
+            >
+              <button
+                type="button"
+                disabled={togglingSafeMode}
+                aria-pressed={!safeMode}
+                onClick={() => void handleSwitchMode(false)}
+                className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                  !safeMode
+                    ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Stealth 2×2 PNG
+              </button>
+              <button
+                type="button"
+                disabled={togglingSafeMode}
+                aria-pressed={safeMode}
+                onClick={() => void handleSwitchMode(true)}
+                className={`px-2.5 py-1.5 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+                  safeMode
+                    ? 'bg-emerald-600 dark:bg-emerald-500 text-white shadow-xs'
+                    : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                }`}
+              >
+                Safe Mode (No Pixel)
+              </button>
+            </div>
+
+            {safeMode ? (
+              <div className="flex items-start gap-2 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200/80 dark:border-emerald-800/60 rounded-lg px-3 py-2.5 leading-relaxed">
+                <CheckCircle2 className="w-3.5 h-3.5 shrink-0 mt-0.5" />
+                <span>
+                  Safe Mode active — emails send with zero tracking pixel and unwrapped links, stopping Gmail blocks
+                  immediately while still logging every send, shift, and reply. No new API key needed.
                 </span>
-                <button
-                  type="button"
-                  onClick={() => onNavigate('muse')}
-                  className="font-semibold text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Configure
-                </button>
               </div>
             ) : (
-              <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
-                <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                <span>Custom domain active</span>
-              </div>
+              <>
+                <code className="block font-mono text-xs text-slate-900 dark:text-slate-100 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-md px-3 py-2 break-all">
+                  {data.config.effectiveBaseUrl}
+                </code>
+                {usingSharedHost ? (
+                  <div className="flex items-start justify-between gap-3 text-xs text-amber-800 dark:text-amber-300">
+                    <span className="leading-relaxed">
+                      Shared <span className="font-mono">vercel.app</span> host. Switch to{' '}
+                      <span className="font-semibold">Safe Mode</span> above if emails get blocked, or add a custom
+                      subdomain.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => onNavigate('muse')}
+                      className="font-semibold text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Configure
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-1.5 text-xs text-emerald-700 dark:text-emerald-400">
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
+                    <span>Custom tracking domain active</span>
+                  </div>
+                )}
+              </>
             )}
           </div>
 

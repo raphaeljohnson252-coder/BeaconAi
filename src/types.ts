@@ -192,11 +192,14 @@ export interface DashboardMetrics {
   replyRate: number;
 }
 
+export const SAFE_NO_PIXEL_URL = 'https://safe.beaconmail.invalid';
+
 export interface AppConfig {
   detectedBaseUrl: string;
   customBaseUrl: string;
   effectiveBaseUrl: string;
   ignoreInitialSeconds: number;
+  safeNoPixelMode: boolean;
 }
 
 export interface DashboardPayload {

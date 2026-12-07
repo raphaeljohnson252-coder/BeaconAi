@@ -35,11 +35,13 @@ import {
   FIREBASE_PROJECT_ID,
   getGmailAccessToken,
   handleFirestoreError,
+  hasLinkedGmailPreviously,
   OperationType,
   restoreGmailAccessTokenForUser,
   signInWithGoogleAndGmail,
   subscribeGmailAccessToken,
 } from './firebase';
+import { SAFE_NO_PIXEL_URL } from './types';
 import type {
   ActivityItem,
   ApiKeySummary,
@@ -127,6 +129,55 @@ function getInitialSoundEnabled(): boolean {
   }
 }
 
+interface GmailSyncSnapshot {
+  repliesByEmailId: Record<string, EmailReply[]>;
+  deliveryByEmailId: Record<string, EmailDeliveryRecord>;
+  quota: GmailQuotaStatus | null;
+  syncedAt: string;
+}
+
+const GMAIL_SYNC_CACHE_PREFIX = 'beaconmail-gmail-sync-cache:';
+
+function readGmailSyncCache(uid: string): GmailSyncSnapshot | null {
+  try {
+    const raw = localStorage.getItem(`${GMAIL_SYNC_CACHE_PREFIX}${uid}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<GmailSyncSnapshot>;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return {
+      repliesByEmailId:
+        parsed.repliesByEmailId && typeof parsed.repliesByEmailId === 'object'
+          ? parsed.repliesByEmailId
+          : {},
+      deliveryByEmailId:
+        parsed.deliveryByEmailId && typeof parsed.deliveryByEmailId === 'object'
+          ? parsed.deliveryByEmailId
+          : {},
+      quota: parsed.quota && typeof parsed.quota === 'object' ? parsed.quota : null,
+      syncedAt: typeof parsed.syncedAt === 'string' ? parsed.syncedAt : '',
+    };
+  } catch {
+    return null;
+  }
+}
+
+function writeGmailSyncCache(uid: string, snapshot: GmailSyncSnapshot): void {
+  try {
+    localStorage.setItem(`${GMAIL_SYNC_CACHE_PREFIX}${uid}`, JSON.stringify(snapshot));
+  } catch {
+    // Ignore localStorage quota or private-mode errors
+  }
+}
+
+function clearGmailSyncCache(uid: string | null): void {
+  if (!uid) return;
+  try {
+    localStorage.removeItem(`${GMAIL_SYNC_CACHE_PREFIX}${uid}`);
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 function WorkspaceApp() {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -157,6 +208,8 @@ function WorkspaceApp() {
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
 
   const [gmailToken, setGmailToken] = useState<string | null>(() => getGmailAccessToken());
+  const [gmailPreviouslyLinked, setGmailPreviouslyLinked] = useState(false);
+  const [gmailLastSyncedAt, setGmailLastSyncedAt] = useState<string | null>(null);
   const [repliesByEmailId, setRepliesByEmailId] = useState<Record<string, EmailReply[]>>({});
   const [deliveryByEmailId, setDeliveryByEmailId] = useState<Record<string, EmailDeliveryRecord>>({});
   const [gmailQuota, setGmailQuota] = useState<GmailQuotaStatus | null>(null);
@@ -171,6 +224,7 @@ function WorkspaceApp() {
   const muteUntilRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
   const lastBootstrapDigestRef = useRef<string>('');
+  const activeUidRef = useRef<string | null>(null);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K for Command Palette, Escape to close overlays
   useEffect(() => {
@@ -284,11 +338,21 @@ function WorkspaceApp() {
 
   useEffect(() => {
     const unsub = onAuthStateChanged(auth, (nextUser) => {
+      const previousUid = activeUidRef.current;
+      activeUidRef.current = nextUser ? nextUser.uid : null;
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
         const restored = restoreGmailAccessTokenForUser(nextUser.uid);
         setGmailToken(restored);
+        setGmailPreviouslyLinked(hasLinkedGmailPreviously(nextUser.uid) || Boolean(restored));
+        const cached = readGmailSyncCache(nextUser.uid);
+        if (cached) {
+          setRepliesByEmailId(cached.repliesByEmailId);
+          setDeliveryByEmailId(cached.deliveryByEmailId);
+          setGmailQuota(cached.quota);
+          setGmailLastSyncedAt(cached.syncedAt || null);
+        }
       } else {
         setProfile(null);
         setUserEmails([]);
@@ -298,11 +362,14 @@ function WorkspaceApp() {
         setRepliesByEmailId({});
         setDeliveryByEmailId({});
         setGmailQuota(null);
+        setGmailLastSyncedAt(null);
+        setGmailPreviouslyLinked(false);
         setGmailSyncError(null);
         setSelectedEmailId(null);
         setMuteUntil(0);
         clearGmailAccessToken();
         clearGmailMessageCache();
+        clearGmailSyncCache(previousUid);
         seenEventIdsRef.current = null;
         lastBootstrapDigestRef.current = '';
         setLoadingData(false);
@@ -543,7 +610,16 @@ function WorkspaceApp() {
         return prevKey === nextKey ? prev : result.deliveryByEmailId;
       });
       setGmailQuota(result.quota);
+      const syncedAt = new Date().toISOString();
+      setGmailLastSyncedAt(syncedAt);
+      setGmailPreviouslyLinked(true);
       setGmailSyncError(null);
+      writeGmailSyncCache(user.uid, {
+        repliesByEmailId: result.repliesByEmailId,
+        deliveryByEmailId: result.deliveryByEmailId,
+        quota: result.quota,
+        syncedAt,
+      });
     } catch (err) {
       if (err instanceof GmailTokenExpiredError) {
         clearGmailAccessToken();
@@ -554,7 +630,7 @@ function WorkspaceApp() {
     } finally {
       setSyncingReplies(false);
     }
-  }, [gmailToken, user?.email]);
+  }, [gmailToken, user?.email, user?.uid]);
 
   // Poll Gmail for delivery, bounces, quota, and replies every 30s whenever Gmail is connected
   useEffect(() => {
@@ -571,9 +647,13 @@ function WorkspaceApp() {
     setRuntimeError(null);
     setGmailSyncError(null);
     try {
-      const { accessToken } = await signInWithGoogleAndGmail(true);
+      const { accessToken } = await signInWithGoogleAndGmail(
+        !gmailPreviouslyLinked,
+        user?.email || undefined
+      );
       if (accessToken) {
         setGmailToken(accessToken);
+        setGmailPreviouslyLinked(true);
         setGmailAccessHelpOpen(false);
       } else {
         setGmailAccessHelpOpen(true);
@@ -587,7 +667,7 @@ function WorkspaceApp() {
     } finally {
       setConnectingGmail(false);
     }
-  }, []);
+  }, [gmailPreviouslyLinked, user?.email]);
 
   const handleLoadThread = useCallback(
     async (recipient: string, subject: string) => {
@@ -607,14 +687,40 @@ function WorkspaceApp() {
   );
 
   const appConfig: AppConfig = useMemo(() => {
-    const customBaseUrl = profile?.customBaseUrl || '';
+    const rawCustom = (profile?.customBaseUrl || '').trim();
+    const safeNoPixelMode = rawCustom.toLowerCase() === SAFE_NO_PIXEL_URL;
+    const customBaseUrl = safeNoPixelMode ? '' : rawCustom;
     return {
       detectedBaseUrl,
       customBaseUrl,
       effectiveBaseUrl: customBaseUrl || detectedBaseUrl,
       ignoreInitialSeconds: profile?.ignoreInitialSeconds ?? 30,
+      safeNoPixelMode,
     };
   }, [detectedBaseUrl, profile]);
+
+  const handleSaveWorkspaceConfig = useCallback(
+    async (cfg: { customBaseUrl: string; ignoreInitialSeconds: number }) => {
+      if (!user) return;
+      if (storageBackend === 'supabase') {
+        await workspaceSaveConfig(user, cfg);
+        await refreshSupabaseWorkspace(user, true);
+        return;
+      }
+      await saveUserConfig(user.uid, cfg);
+    },
+    [refreshSupabaseWorkspace, storageBackend, user]
+  );
+
+  const handleToggleSafeMode = useCallback(
+    async (enabled: boolean) => {
+      await handleSaveWorkspaceConfig({
+        customBaseUrl: enabled ? SAFE_NO_PIXEL_URL : '',
+        ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
+      });
+    },
+    [appConfig.ignoreInitialSeconds, handleSaveWorkspaceConfig]
+  );
 
   const dashboardData = useMemo(
     () =>
@@ -667,12 +773,18 @@ function WorkspaceApp() {
       return;
     }
 
+    // Never chime or pop a live alert for automated Apple MPP / Gmail proxy prefetches
+    const alertableItems = unseenItems.filter(
+      (item) => !(item.type === 'open' && item.isProxy && !item.isTest)
+    );
+    if (alertableItems.length === 0) return;
+
     // Prioritize limit/bounce/reply alerts if multiple arrived simultaneously
     const priority =
-      unseenItems.find((i) => i.type === 'rate_limit') ||
-      unseenItems.find((i) => i.type === 'bounce') ||
-      unseenItems.find((i) => i.type === 'reply') ||
-      unseenItems[0];
+      alertableItems.find((i) => i.type === 'rate_limit') ||
+      alertableItems.find((i) => i.type === 'bounce') ||
+      alertableItems.find((i) => i.type === 'reply') ||
+      alertableItems[0];
     showLiveAlert(priority);
   }, [dashboardData.recentActivity, loadingData, refreshSupabaseWorkspace, showLiveAlert, storageBackend, user]);
 
@@ -1062,6 +1174,18 @@ function WorkspaceApp() {
                   <RefreshCw className={`w-3.5 h-3.5 ${syncingReplies ? 'animate-spin text-emerald-600 dark:text-emerald-400' : ''}`} />
                   <span className="hidden sm:inline">{syncingReplies ? 'Syncing Gmail...' : 'Gmail Connected'}</span>
                 </button>
+              ) : gmailPreviouslyLinked ? (
+                <button
+                  type="button"
+                  disabled={connectingGmail}
+                  onClick={() => void handleConnectGmail()}
+                  title="Google OAuth tokens expire every 60 minutes — click once to refresh your Gmail sync"
+                  className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-500/15 border border-amber-200/80 dark:border-amber-700/60 hover:bg-amber-100/80 dark:hover:bg-amber-500/25 disabled:opacity-50 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${connectingGmail ? 'animate-spin' : ''}`} />
+                  <span className="hidden sm:inline">{connectingGmail ? 'Refreshing...' : 'Re-sync Gmail'}</span>
+                  <span className="sm:hidden">{connectingGmail ? '...' : 'Re-sync'}</span>
+                </button>
               ) : (
                 <button
                   type="button"
@@ -1257,11 +1381,14 @@ function WorkspaceApp() {
                     <OverviewView
                       data={dashboardData}
                       gmailConnected={Boolean(gmailToken)}
+                      gmailPreviouslyLinked={gmailPreviouslyLinked}
+                      gmailLastSyncedAt={gmailLastSyncedAt}
                       gmailQuota={gmailQuota}
                       gmailSyncError={gmailSyncError}
                       syncingReplies={syncingReplies}
                       onConnectGmail={handleConnectGmail}
                       onSyncReplies={syncRepliesNow}
+                      onToggleSafeMode={handleToggleSafeMode}
                       onOpenSelfViewBlocker={() => setBlockerModalOpen(true)}
                       onNavigate={handleNavigate}
                       onInspectShift={(shift) => {
@@ -1352,14 +1479,8 @@ function WorkspaceApp() {
                     <MuseConnectView
                       config={appConfig}
                       keys={apiKeys}
-                      onSaveConfig={async (cfg) => {
-                        if (storageBackend === 'supabase') {
-                          await workspaceSaveConfig(user, cfg);
-                          await refreshSupabaseWorkspace(user, true);
-                          return;
-                        }
-                        await saveUserConfig(user.uid, cfg);
-                      }}
+                      onSaveConfig={handleSaveWorkspaceConfig}
+                      onToggleSafeMode={handleToggleSafeMode}
                       onGenerateKey={async (name) => {
                         if (storageBackend === 'supabase') {
                           const created = await workspaceGenerateKey(user, name);

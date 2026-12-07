@@ -26,7 +26,8 @@ export const TRANSPARENT_PNG = Buffer.from(
   'base64'
 );
 
-const API_VERSION = '2.1.0';
+const API_VERSION = '2.2.0';
+export const SAFE_NO_PIXEL_URL = 'https://safe.beaconmail.invalid';
 
 function createRequestId(): string {
   return `req_${crypto.randomBytes(6).toString('hex')}`;
@@ -605,38 +606,61 @@ export function validateStealthPixelHtml(pixelHtml: string): { valid: boolean; i
   return { valid: issues.length === 0, issues };
 }
 
-async function resolveUserTrackingBaseUrl(
+async function resolveUserTrackingConfig(
   ownerUid: string,
   req: Request,
   supabaseOverride?: SupabaseClient | null
-): Promise<string> {
+): Promise<{ baseUrl: string; safeNoPixelMode: boolean; profileIgnoreSeconds: number | null }> {
   const supabase = supabaseOverride !== undefined ? supabaseOverride : getSupabaseAdmin();
+  let customRaw = '';
+  let profileIgnoreSeconds: number | null = null;
+
   if (supabase) {
     try {
       const { data } = await supabase
         .from('user_profiles')
-        .select('custom_base_url')
+        .select('custom_base_url, ignore_initial_seconds')
         .eq('uid', ownerUid)
         .maybeSingle();
-      const custom = normalizeBaseUrl(data?.custom_base_url);
-      if (custom) return custom;
+      if (data) {
+        customRaw = typeof data.custom_base_url === 'string' ? data.custom_base_url.trim() : '';
+        if (typeof data.ignore_initial_seconds === 'number' && Number.isFinite(data.ignore_initial_seconds)) {
+          profileIgnoreSeconds = Math.max(0, Math.min(60, Math.round(data.ignore_initial_seconds)));
+        }
+      }
     } catch {
       // Fall through to env / request host
     }
   } else {
     try {
       const userDoc = await fsGetDoc(`users/${ownerUid}`);
-      const custom = normalizeBaseUrl(userDoc?.customBaseUrl);
-      if (custom) return custom;
+      if (userDoc) {
+        customRaw = typeof userDoc.customBaseUrl === 'string' ? userDoc.customBaseUrl.trim() : '';
+        if (typeof userDoc.ignoreInitialSeconds === 'number' && Number.isFinite(userDoc.ignoreInitialSeconds)) {
+          profileIgnoreSeconds = Math.max(0, Math.min(60, Math.round(userDoc.ignoreInitialSeconds)));
+        }
+      }
     } catch {
       // Fall through to env / request host
     }
   }
 
-  const envTrackingUrl = normalizeBaseUrl(process.env.TRACKING_BASE_URL);
-  if (envTrackingUrl) return envTrackingUrl;
+  if (customRaw.toLowerCase() === SAFE_NO_PIXEL_URL) {
+    const fallbackBase = normalizeBaseUrl(process.env.TRACKING_BASE_URL) || getDetectedBaseUrl(req);
+    return { baseUrl: fallbackBase, safeNoPixelMode: true, profileIgnoreSeconds };
+  }
 
-  return getDetectedBaseUrl(req);
+  const custom = normalizeBaseUrl(customRaw);
+  if (custom) {
+    return { baseUrl: custom, safeNoPixelMode: false, profileIgnoreSeconds };
+  }
+
+  const envTrackingUrl = normalizeBaseUrl(process.env.TRACKING_BASE_URL);
+  if (envTrackingUrl) {
+    return { baseUrl: envTrackingUrl, safeNoPixelMode: false, profileIgnoreSeconds };
+  }
+
+  return { baseUrl: getDetectedBaseUrl(req), safeNoPixelMode: false, profileIgnoreSeconds };
 }
 
 interface ParsedLinkInput {
@@ -880,11 +904,14 @@ async function updateConnectorSnapshot(
 
 export interface TrackingAppDeps {
   supabase?: SupabaseClient | null;
+  verifyUser?: (req: Request) => Promise<VerifiedUser | null>;
 }
 
 export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
   const resolveSupabase = (): SupabaseClient | null =>
     deps.supabase !== undefined ? deps.supabase : getSupabaseAdmin();
+  const resolveFirebaseUser = (req: Request): Promise<VerifiedUser | null> =>
+    deps.verifyUser ? deps.verifyUser(req) : verifyFirebaseUser(req);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -1011,13 +1038,13 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
   // Verified server-side via Firebase ID Token; all data isolated by owner_uid
   // =========================================================================
   app.get('/api/workspace/bootstrap', async (req: Request, res: Response) => {
-    const supabase = getSupabaseAdmin();
+    const supabase = resolveSupabase();
     if (!supabase) {
       res.status(503).json({ error: 'Supabase storage is not configured on this server.' });
       return;
     }
 
-    const user = await verifyFirebaseUser(req);
+    const user = await resolveFirebaseUser(req);
     if (!user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
@@ -1057,19 +1084,51 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         profileRow = inserted;
       }
 
+      // Paginate tracked_emails and tracking_events in 1,000-row Supabase batches
+      // so workspaces with >1,000 messages never truncate at PostgREST's 1k row limit.
+      const fetchAllEmails = async () => {
+        const all: Array<Record<string, unknown>> = [];
+        const BATCH = 1000;
+        const MAX_ROWS = 20000;
+        for (let from = 0; from < MAX_ROWS; from += BATCH) {
+          const { data, error } = await supabase
+            .from('tracked_emails')
+            .select('id, owner_uid, token, recipient, recipient_name, subject, campaign, notes, source, links, connector_key_hash, created_at')
+            .eq('owner_uid', user.uid)
+            .order('created_at', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, from + BATCH - 1);
+          if (error) return { data: null, error };
+          const rows = (data || []) as Array<Record<string, unknown>>;
+          all.push(...rows);
+          if (rows.length < BATCH) break;
+        }
+        return { data: all, error: null };
+      };
+
+      const fetchAllEvents = async () => {
+        const all: Array<Record<string, unknown>> = [];
+        const BATCH = 1000;
+        const MAX_ROWS = 50000;
+        for (let from = 0; from < MAX_ROWS; from += BATCH) {
+          const { data, error } = await supabase
+            .from('tracking_events')
+            .select('id, owner_uid, email_id, token, type, client, device, is_proxy, is_self_preview, is_test, ip_hash, link_id, link_label, timestamp')
+            .eq('owner_uid', user.uid)
+            .order('timestamp', { ascending: false })
+            .order('id', { ascending: false })
+            .range(from, from + BATCH - 1);
+          if (error) return { data: null, error };
+          const rows = (data || []) as Array<Record<string, unknown>>;
+          all.push(...rows);
+          if (rows.length < BATCH) break;
+        }
+        return { data: all, error: null };
+      };
+
       const [emailsRes, eventsRes, keysRes] = await Promise.all([
-        supabase
-          .from('tracked_emails')
-          .select('id, owner_uid, token, recipient, recipient_name, subject, campaign, notes, source, links, connector_key_hash, created_at')
-          .eq('owner_uid', user.uid)
-          .order('created_at', { ascending: false })
-          .limit(1000),
-        supabase
-          .from('tracking_events')
-          .select('id, owner_uid, email_id, token, type, client, device, is_proxy, is_self_preview, is_test, ip_hash, link_id, link_label, timestamp')
-          .eq('owner_uid', user.uid)
-          .order('timestamp', { ascending: false })
-          .limit(5000),
+        fetchAllEmails(),
+        fetchAllEvents(),
         supabase
           .from('connector_keys')
           .select('key_hash, name, prefix, created_at, last_used_at, revoked')
@@ -1098,36 +1157,36 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       };
 
       const emails = (emailsRes.data || []).map((row) => ({
-        id: row.id,
-        ownerUid: row.owner_uid,
-        token: row.token,
-        recipient: row.recipient,
-        recipientName: row.recipient_name || '',
-        subject: row.subject,
-        campaign: row.campaign || 'General Outreach',
-        notes: row.notes || '',
-        source: row.source || 'dashboard',
+        id: String(row.id),
+        ownerUid: String(row.owner_uid),
+        token: String(row.token),
+        recipient: String(row.recipient),
+        recipientName: typeof row.recipient_name === 'string' ? row.recipient_name : '',
+        subject: String(row.subject),
+        campaign: typeof row.campaign === 'string' && row.campaign ? row.campaign : 'General Outreach',
+        notes: typeof row.notes === 'string' ? row.notes : '',
+        source: typeof row.source === 'string' ? row.source : 'dashboard',
         links: Array.isArray(row.links) ? row.links : [],
-        connectorKeyHash: row.connector_key_hash || '',
-        createdAt: row.created_at || new Date().toISOString(),
+        connectorKeyHash: typeof row.connector_key_hash === 'string' ? row.connector_key_hash : '',
+        createdAt: typeof row.created_at === 'string' ? row.created_at : new Date().toISOString(),
         collectionName: row.source === 'muse-api' ? 'muse-trackers' : 'user-emails',
       }));
 
       const events = (eventsRes.data || []).map((row) => ({
-        id: row.id,
-        ownerUid: row.owner_uid,
-        emailId: row.email_id,
-        token: row.token,
+        id: String(row.id),
+        ownerUid: String(row.owner_uid),
+        emailId: String(row.email_id),
+        token: String(row.token),
         type: row.type === 'click' ? 'click' : 'open',
-        client: row.client || 'Email Client',
-        device: row.device || 'Unknown',
+        client: typeof row.client === 'string' && row.client ? row.client : 'Email Client',
+        device: typeof row.device === 'string' && row.device ? row.device : 'Unknown',
         isProxy: Boolean(row.is_proxy),
         isSelfPreview: Boolean(row.is_self_preview),
         isTest: Boolean(row.is_test),
-        ipHash: row.ip_hash || '',
-        linkId: row.link_id || '',
-        linkLabel: row.link_label || '',
-        timestamp: row.timestamp || new Date().toISOString(),
+        ipHash: typeof row.ip_hash === 'string' ? row.ip_hash : '',
+        linkId: typeof row.link_id === 'string' ? row.link_id : '',
+        linkLabel: typeof row.link_label === 'string' ? row.link_label : '',
+        timestamp: typeof row.timestamp === 'string' ? row.timestamp : new Date().toISOString(),
       }));
 
       const apiKeys = (keysRes.data || []).map((row) => ({
@@ -1154,7 +1213,7 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       return;
     }
 
-    const user = await verifyFirebaseUser(req);
+    const user = await resolveFirebaseUser(req);
     if (!user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
@@ -1956,10 +2015,9 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
                       ignoreInitialSeconds: {
                         type: 'integer',
                         minimum: 0,
-                        maximum: 300,
-                        default: 0,
+                        maximum: 60,
                         description:
-                          'Optional self-preview grace window in seconds (defaults to 0 for API sends; sender cookie still suppresses self-opens)',
+                          'Optional self-preview grace window in seconds (defaults to your workspace setting, typically 30s)',
                       },
                       links: {
                         type: 'array',
@@ -2056,17 +2114,19 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       const campaign = sanitizeText(body?.campaign, 100) || 'Muse AI Outreach';
       const notes = sanitizeText(body?.notes, 500);
 
-      // Default to 0s for API sends (scripts send via SMTP/Gmail API rather than rendering in browser compose;
-      // sender's own browser is still suppressed by the bm_sender cookie). Callers can pass 0..300 explicitly.
-      let ignoreInitialSeconds = 0;
+      const trackingCfg = await resolveUserTrackingConfig(auth.ownerUid, req, supabase);
+
+      // Respect the account's saved ignore_initial_seconds setting (default 30s on signed-in accounts)
+      // to filter instant post-send Gmail/Muse previews & scanner prefetches, while allowing explicit 0..60 overrides.
+      let ignoreInitialSeconds = trackingCfg.profileIgnoreSeconds ?? 0;
       if (body?.ignoreInitialSeconds !== undefined && body?.ignoreInitialSeconds !== null) {
         const parsedIgnore = Number(body.ignoreInitialSeconds);
-        if (!Number.isFinite(parsedIgnore) || parsedIgnore < 0 || parsedIgnore > 300) {
+        if (!Number.isFinite(parsedIgnore) || parsedIgnore < 0 || parsedIgnore > 60) {
           sendApiError(
             res,
             400,
             'VALIDATION_INVALID_GRACE_WINDOW',
-            'ignoreInitialSeconds must be an integer between 0 and 300.',
+            'ignoreInitialSeconds must be an integer between 0 and 60.',
             '/api/connect/create-tracker'
           );
           return;
@@ -2077,7 +2137,8 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       const emailId = `em_${crypto.randomBytes(12).toString('hex')}`;
       const pixelToken = generateToken(14);
       const nowIso = new Date().toISOString();
-      const baseUrl = await resolveUserTrackingBaseUrl(auth.ownerUid, req, supabase);
+      const baseUrl = trackingCfg.baseUrl;
+      const safeNoPixelMode = trackingCfg.safeNoPixelMode;
 
       const { links: parsedLinks, error: linkError } = parseLinksArray(body?.links, nowIso);
       if (linkError) {
@@ -2246,8 +2307,10 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         }));
       }
 
-      const pixelUrl = `${baseUrl}/i/${pixelToken}.png`;
-      const pixelHtml = buildStealthPixelHtml(pixelUrl);
+      // In Safe Delivery Mode (No Pixel), return empty pixelHtml and unwrapped links so sensitive
+      // Gmail accounts never embed shared tracking hosts while still logging shifts, bounces & replies.
+      const pixelUrl = safeNoPixelMode ? '' : `${baseUrl}/i/${pixelToken}.png`;
+      const pixelHtml = safeNoPixelMode ? '' : buildStealthPixelHtml(pixelUrl);
 
       res.status(201).json({
         id: emailId,
@@ -2255,12 +2318,13 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         recipient,
         subject,
         campaign,
+        safeMode: safeNoPixelMode,
         pixelUrl,
         pixelHtml,
         links: parsedLinks.map((l) => ({
           label: l.label,
           originalUrl: l.destinationUrl,
-          trackedUrl: `${baseUrl}/c/${l.token}`,
+          trackedUrl: safeNoPixelMode ? l.destinationUrl : `${baseUrl}/c/${l.token}`,
         })),
       });
     } catch (err) {

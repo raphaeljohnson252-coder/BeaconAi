@@ -20,6 +20,7 @@ interface MuseConnectViewProps {
   config: AppConfig;
   keys: ApiKeySummary[];
   onSaveConfig: (cfg: { customBaseUrl: string; ignoreInitialSeconds: number }) => Promise<void>;
+  onToggleSafeMode: (enabled: boolean) => Promise<void>;
   onGenerateKey: (name: string) => Promise<CreatedApiKeyResponse>;
   onRevokeKey: (keyHash: string) => Promise<void>;
 }
@@ -39,12 +40,14 @@ export function MuseConnectView({
   config,
   keys,
   onSaveConfig,
+  onToggleSafeMode,
   onGenerateKey,
   onRevokeKey,
 }: MuseConnectViewProps) {
   const [customBaseUrl, setCustomBaseUrl] = useState(config.customBaseUrl);
   const [ignoreSeconds, setIgnoreSeconds] = useState(config.ignoreInitialSeconds);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [togglingSafeMode, setTogglingSafeMode] = useState(false);
   const [configMsg, setConfigMsg] = useState<string | null>(null);
   const [configErr, setConfigErr] = useState<string | null>(null);
 
@@ -82,11 +85,30 @@ export function MuseConnectView({
         customBaseUrl: customBaseUrl.trim(),
         ignoreInitialSeconds: Number(ignoreSeconds),
       });
-      setConfigMsg('Saved. Muse AI automatically uses this domain on the next tracked email — no reconnect required.');
+      setConfigMsg('Saved. Muse AI automatically uses these settings on the next tracked email — no new API key required.');
     } catch (err) {
       setConfigErr(err instanceof Error ? err.message : 'Failed to save configuration.');
     } finally {
       setSavingConfig(false);
+    }
+  }
+
+  async function handleSwitchSafeMode(enableSafe: boolean) {
+    if (togglingSafeMode || enableSafe === config.safeNoPixelMode) return;
+    setTogglingSafeMode(true);
+    setConfigMsg(null);
+    setConfigErr(null);
+    try {
+      await onToggleSafeMode(enableSafe);
+      setConfigMsg(
+        enableSafe
+          ? 'Safe Delivery Mode enabled. Muse AI now logs every sent email with zero pixel and unwrapped links — no new API key needed.'
+          : 'Stealth 2×2 PNG tracking re-enabled for your existing Muse AI connection.'
+      );
+    } catch (err) {
+      setConfigErr(err instanceof Error ? err.message : 'Failed to switch delivery mode.');
+    } finally {
+      setTogglingSafeMode(false);
     }
   }
 
@@ -159,51 +181,112 @@ export function MuseConnectView({
         </p>
       </div>
 
-      {/* 1. Deliverability & Custom Tracking Domain */}
+      {/* 1. Deliverability, Safe Delivery Mode & Custom Tracking Domain */}
       <section className="surface-card rounded-2xl p-5 sm:p-6 space-y-5">
         <div className="pb-4 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-start justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-slate-900 dark:text-white">
-              1. Deliverability &amp; custom tracking domain
+              1. Deliverability, tracking mode &amp; custom domain
             </h2>
             <p className="mt-1 text-xs text-slate-600 dark:text-slate-400 leading-relaxed">
-              BeaconMail automatically serves a clean 2×2 transparent PNG on <span className="font-mono">/i/&lt;token&gt;.png</span>{' '}
-              without hidden <span className="font-mono">display:none</span> or <span className="font-mono">opacity:0</span> CSS attributes
-              that trigger spam filters.
+              Changes here apply immediately to your existing Muse AI API key — no key rotation or reconnect required.
             </p>
           </div>
           <span className="inline-flex items-center gap-1.5 text-xs font-medium text-emerald-700 dark:text-emerald-400 whitespace-nowrap shrink-0">
             <ShieldCheck className="w-4 h-4" />
-            Stealth PNG active
+            {config.safeNoPixelMode ? 'Safe Mode (No Pixel)' : 'Stealth PNG active'}
           </span>
         </div>
 
-        {/* Deliverability notice for shared vercel.app hosts */}
-        {usingSharedHost ? (
-          <div className="flex items-start gap-3 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 rounded-md p-4 text-xs text-amber-950 dark:text-amber-100">
+        {/* 1-Click Delivery Mode Switch */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <button
+            type="button"
+            disabled={togglingSafeMode}
+            aria-pressed={!config.safeNoPixelMode}
+            onClick={() => void handleSwitchSafeMode(false)}
+            className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
+              !config.safeNoPixelMode
+                ? 'bg-blue-50/70 dark:bg-blue-500/10 border-blue-300 dark:border-blue-500/50'
+                : 'bg-slate-50/70 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900 dark:text-white">Stealth 2×2 PNG Pixel</span>
+              {!config.safeNoPixelMode && (
+                <span className="text-[11px] font-medium text-blue-700 dark:text-blue-400">Active</span>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              Tracks opens, link clicks, shifts, and Gmail replies. Pair with a custom subdomain below to avoid shared{' '}
+              <span className="font-mono">vercel.app</span> filters.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            disabled={togglingSafeMode}
+            aria-pressed={config.safeNoPixelMode}
+            onClick={() => void handleSwitchSafeMode(true)}
+            className={`text-left p-3.5 rounded-xl border transition-colors cursor-pointer disabled:opacity-60 ${
+              config.safeNoPixelMode
+                ? 'bg-emerald-50/80 dark:bg-emerald-500/10 border-emerald-300 dark:border-emerald-500/50'
+                : 'bg-slate-50/70 dark:bg-slate-950/60 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-semibold text-slate-900 dark:text-white">
+                Safe Delivery Mode (No Pixel)
+              </span>
+              {config.safeNoPixelMode && (
+                <span className="text-[11px] font-medium text-emerald-700 dark:text-emerald-400">Active</span>
+              )}
+            </div>
+            <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              Stops tracking-triggered Gmail blocks immediately for free — no domain purchase needed. Still tracks
+              sends, Lagos Day/Night shifts, bounces, and Gmail replies.
+            </p>
+          </button>
+        </div>
+
+        {/* Deliverability notice */}
+        {config.safeNoPixelMode ? (
+          <div className="flex items-start gap-2.5 text-xs text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg px-3.5 py-3 leading-relaxed">
+            <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+            <span>
+              <span className="font-semibold">Safe Delivery Mode is active.</span> Muse AI still calls your existing
+              endpoint, but receives an empty pixel and clean unwrapped links so Gmail treats every message like a
+              plain personal email. Add a custom subdomain below anytime if you want pixel open-tracking back.
+            </span>
+          </div>
+        ) : usingSharedHost ? (
+          <div className="flex items-start gap-3 bg-amber-50 dark:bg-amber-950/35 border border-amber-200 dark:border-amber-800/70 rounded-lg p-4 text-xs text-amber-950 dark:text-amber-100">
             <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
             <div className="space-y-1.5 leading-relaxed">
               <p className="font-semibold">
-                Upgrade from shared <span className="font-mono">vercel.app</span> to your own subdomain for maximum Microsoft 365 deliverability
+                Team emails getting blocked? Two ways to fix shared <span className="font-mono">vercel.app</span> limits
               </p>
               <p className="text-amber-900/90 dark:text-amber-200/90">
-                Corporate mail servers (Microsoft Defender / Exchange Online Protection) throttle cold outreach bursts that
-                reference shared <span className="font-mono">*.vercel.app</span> subdomains. To fix this permanently without touching Muse AI:
+                When multiple team members send cold outreach embedding the same shared{' '}
+                <span className="font-mono">*.vercel.app</span> URL, Gmail &amp; Microsoft 365 can flag the link footprint
+                and trigger daily sending limits. Choose either fix:
               </p>
               <ol className="list-decimal list-inside space-y-0.5 text-amber-900 dark:text-amber-200">
                 <li>
-                  In Vercel → <span className="font-semibold">Settings → Domains</span>, add a clean subdomain you own (e.g.{' '}
-                  <span className="font-mono">img.yourdomain.com</span>) and add the CNAME record at your DNS host.
+                  <span className="font-semibold">Free &amp; instant:</span> Switch to{' '}
+                  <span className="font-semibold">Safe Delivery Mode (No Pixel)</span> above — eliminates blocks right
+                  away while keeping send counts, Day/Night shifts, and Gmail reply tracking.
                 </li>
                 <li>
-                  Paste <span className="font-mono">https://img.yourdomain.com</span> below and click{' '}
-                  <span className="font-semibold">Save Settings</span>. Your existing Muse AI connection starts using it immediately.
+                  <span className="font-semibold">Keep open-tracking:</span> Point any subdomain you own (e.g.{' '}
+                  <span className="font-mono">img.yourdomain.com</span>) to Vercel via CNAME, paste it below, and click{' '}
+                  <span className="font-semibold">Save Settings</span>.
                 </li>
               </ol>
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-md px-3.5 py-2.5">
+          <div className="flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-400 bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/60 rounded-lg px-3.5 py-2.5">
             <CheckCircle2 className="w-4 h-4 shrink-0" />
             <span>
               Custom tracking domain <span className="font-mono font-medium">{baseUrl}</span> is active for all Muse AI and dashboard trackers.
@@ -226,7 +309,9 @@ export function MuseConnectView({
                 className="w-full px-3 py-2 text-xs font-mono bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
               />
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Active pixel host: <span className="font-mono text-slate-700 dark:text-slate-300">{baseUrl}</span>
+                {config.safeNoPixelMode
+                  ? 'Saving a custom domain automatically enables Stealth 2×2 PNG tracking on that domain.'
+                  : <>Active pixel host: <span className="font-mono text-slate-700 dark:text-slate-300">{baseUrl}</span></>}
               </p>
             </div>
 
@@ -244,7 +329,7 @@ export function MuseConnectView({
                 className="w-full px-3 py-2 text-sm font-mono tabular-nums bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
               />
               <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                Filters instant sender previews right after send.
+                Applied automatically to Muse AI &amp; dashboard sends to block instant post-send views.
               </p>
             </div>
           </div>
