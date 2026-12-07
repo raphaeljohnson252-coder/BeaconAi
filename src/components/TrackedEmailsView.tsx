@@ -26,6 +26,7 @@ interface TrackedEmailsViewProps {
   campaigns: string[];
   gmailConnected: boolean;
   shiftFilter: 'all' | WorkShift;
+  initialCampaignFilter?: string;
   onShiftFilterChange: (shift: 'all' | WorkShift) => void;
   onConnectGmail: () => Promise<void>;
   onSelectEmail: (emailId: string) => void;
@@ -43,6 +44,7 @@ export function TrackedEmailsView({
   campaigns,
   gmailConnected,
   shiftFilter,
+  initialCampaignFilter,
   onShiftFilterChange,
   onConnectGmail,
   onSelectEmail,
@@ -52,10 +54,16 @@ export function TrackedEmailsView({
 }: TrackedEmailsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
-  const [campaignFilter, setCampaignFilter] = useState<string>('all');
+  const [campaignFilter, setCampaignFilter] = useState<string>(initialCampaignFilter || 'all');
   const [page, setPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [testingToken, setTestingToken] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (initialCampaignFilter) {
+      setCampaignFilter(initialCampaignFilter);
+    }
+  }, [initialCampaignFilter]);
 
   useEffect(() => {
     setPage(1);

@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  Flame,
   Gauge,
   Mail,
   MousePointerClick,
@@ -22,6 +23,7 @@ import { FIREBASE_PROJECT_ID } from '../firebase';
 import type { DashboardPayload, GmailQuotaStatus, WorkShift } from '../types';
 import { formatRelativeTime } from '../lib/format';
 import { DailyWaveChart } from './DailyWaveChart';
+import { DailyGoalCard } from './DailyGoalCard';
 import { ShiftAnalyticsCard } from './ShiftAnalyticsCard';
 import { AnimatedCounter } from './AnimatedCounter';
 
@@ -37,7 +39,7 @@ interface OverviewViewProps {
   onSyncReplies: () => Promise<void>;
   onToggleSafeMode: (enabled: boolean) => Promise<void>;
   onOpenSelfViewBlocker: () => void;
-  onNavigate: (tab: 'overview' | 'emails' | 'create' | 'muse' | 'links') => void;
+  onNavigate: (tab: 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links') => void;
   onInspectShift: (shift: WorkShift) => void;
   onSelectEmail: (emailId: string) => void;
   onExportCsv: () => void;
@@ -75,6 +77,15 @@ export function OverviewView({
   const usingSharedHost = !safeMode && isSharedVercelHost(data.config.effectiveBaseUrl);
   const hasGmailData = gmailConnected || Boolean(gmailQuota);
   const totalFailed = metrics.bouncedEmails + metrics.rateLimitedEmails;
+  const bounceRatePct =
+    metrics.totalTracked > 0 ? (totalFailed / metrics.totalTracked) * 100 : 0;
+  const hotLeadsCount = data.emails.filter(
+    (e) =>
+      e.replyCount === 0 &&
+      e.delivery.status !== 'bounced' &&
+      e.delivery.status !== 'rate_limited' &&
+      (e.totalClickCount > 0 || e.validOpenCount >= 2)
+  ).length;
 
   async function handleSwitchMode(enableSafe: boolean) {
     if (togglingSafeMode || enableSafe === safeMode) return;
@@ -90,6 +101,9 @@ export function OverviewView({
     ? Math.min(1, gmailQuota.sentLast24h / Math.max(1, gmailQuota.dailyLimit))
     : 0;
   const quotaPct = Math.round(quotaRatio * 100);
+  const showDeliverabilityGuardrail =
+    !safeMode &&
+    ((metrics.totalTracked >= 5 && bounceRatePct >= 5) || quotaPct >= 80);
 
   const handleKpiMouseMove = (e: React.MouseEvent<HTMLElement>) => {
     const rect = e.currentTarget.getBoundingClientRect();
@@ -341,6 +355,35 @@ export function OverviewView({
         </div>
       </motion.section>
 
+      {/* Proactive Deliverability Guardrail (protects Gmail before daily locks) */}
+      {showDeliverabilityGuardrail && (
+        <div
+          role="alert"
+          className="rounded-xl border border-amber-200 dark:border-amber-800/70 bg-amber-50/90 dark:bg-amber-950/35 px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-100"
+        >
+          <div className="flex items-start gap-2.5">
+            <AlertTriangle className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+            <p className="leading-relaxed">
+              <span className="font-semibold">Deliverability guardrail:</span>{' '}
+              {bounceRatePct >= 5
+                ? `${bounceRatePct.toFixed(1)}% of tracked emails bounced (${totalFailed} failed).`
+                : `You are at ${quotaPct}% of your 24-hour Gmail sending limit.`}{' '}
+              Switch to <span className="font-semibold">Safe Mode (No Pixel)</span> to protect your inbox reputation
+              while keeping send and shift counts active.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={togglingSafeMode}
+            onClick={() => void handleSwitchMode(true)}
+            className="btn-press inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-medium text-white bg-emerald-600 hover:bg-emerald-700 dark:bg-emerald-500 dark:hover:bg-emerald-400 dark:text-slate-950 rounded-lg whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+          >
+            <Shield className="w-3.5 h-3.5" />
+            Enable Safe Mode
+          </button>
+        </div>
+      )}
+
       {/* Onboarding Banner when no emails tracked yet */}
       {metrics.totalTracked === 0 && (
         <motion.section
@@ -378,6 +421,17 @@ export function OverviewView({
           </div>
         </motion.section>
       )}
+
+      {/* Daily Email Sending Goal KPI Section (250 Office Target vs. Gmail Daily Limit) */}
+      <DailyGoalCard
+        dailyShiftBreakdown={data.dailyShiftBreakdown}
+        gmailQuota={gmailQuota}
+        gmailConnected={gmailConnected}
+        gmailPreviouslyLinked={gmailPreviouslyLinked}
+        syncingReplies={syncingReplies}
+        onConnectGmail={onConnectGmail}
+        onSyncReplies={onSyncReplies}
+      />
 
       {/* 14-Day Flowing Liquid Wave Chart */}
       <DailyWaveChart dailySeries={dailySeries} />
@@ -788,6 +842,22 @@ export function OverviewView({
           <div className="p-5 space-y-2.5">
             <h3 className="text-xs font-semibold text-slate-500 dark:text-slate-400">Quick actions</h3>
             <div className="divide-y divide-slate-200/80 dark:divide-slate-800/80 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+              <button
+                type="button"
+                onClick={() => onNavigate('insights')}
+                className="w-full flex items-center justify-between px-3.5 py-2.5 text-left text-xs font-medium text-slate-800 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800/70 transition-colors cursor-pointer"
+              >
+                <span className="inline-flex items-center gap-2">
+                  <Flame className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+                  Hot leads &amp; campaign insights
+                  {hotLeadsCount > 0 && (
+                    <span className="text-[11px] font-mono tabular-nums text-amber-700 dark:text-amber-400 font-semibold">
+                      ({hotLeadsCount})
+                    </span>
+                  )}
+                </span>
+                <ArrowRight className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+              </button>
               <button
                 type="button"
                 onClick={onOpenSelfViewBlocker}

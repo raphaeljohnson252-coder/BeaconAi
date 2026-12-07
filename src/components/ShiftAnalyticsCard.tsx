@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import { motion } from 'motion/react';
-import { ArrowRight, Moon, Sun } from 'lucide-react';
+import { ArrowRight, Check, Copy, Moon, Sun } from 'lucide-react';
 import type { DailyShiftRow, ShiftSummaryTotals, WorkShift } from '../types';
+import { copyToClipboard } from '../lib/format';
 import { getCurrentLagosShiftInfo } from '../lib/shifts';
 import { AnimatedCounter } from './AnimatedCounter';
 
@@ -19,6 +20,7 @@ export function ShiftAnalyticsCard({
   onInspectShift,
 }: ShiftAnalyticsCardProps) {
   const [range, setRange] = useState<ShiftRange>('today');
+  const [copiedReport, setCopiedReport] = useState(false);
   const lagosNow = useMemo(() => getCurrentLagosShiftInfo(), []);
 
   const rangeRows = useMemo(() => {
@@ -60,6 +62,34 @@ export function ShiftAnalyticsCard({
   const dayShare = totalDayNight > 0 ? Math.round((summary.day.sent / totalDayNight) * 100) : 0;
   const nightShare = totalDayNight > 0 ? 100 - dayShare : 0;
 
+  async function handleCopyShiftReport() {
+    const label =
+      range === 'today'
+        ? `Today (${lagosNow.todayShiftDate}, Lagos WAT)`
+        : range === '7d'
+          ? 'Last 7 Days (Lagos WAT)'
+          : range === '14d'
+            ? 'Last 14 Days (Lagos WAT)'
+            : 'All Time (Lagos WAT)';
+    const totalAll = summary.day.sent + summary.night.sent + summary.off.sent;
+    const totalOpens = summary.day.opened + summary.night.opened + summary.off.opened;
+    const totalReplies = summary.day.replied + summary.night.replied + summary.off.replied;
+    const totalBounced = summary.day.bounced + summary.night.bounced + summary.off.bounced;
+
+    const lines = [
+      `BeaconMail Shift Report — ${label}`,
+      `• Day Shift (3–6 PM): ${summary.day.sent} sent | ${summary.day.opened} opened | ${summary.day.replied} replied${summary.day.bounced > 0 ? ` | ${summary.day.bounced} bounced` : ''}`,
+      `• Night Shift (11 PM–2 AM): ${summary.night.sent} sent | ${summary.night.opened} opened | ${summary.night.replied} replied${summary.night.bounced > 0 ? ` | ${summary.night.bounced} bounced` : ''}`,
+      ...(summary.off.sent > 0 ? [`• Off-Hours: ${summary.off.sent} sent`] : []),
+      `• Total: ${totalAll} sent | ${totalOpens} opened | ${totalReplies} replied${totalBounced > 0 ? ` | ${totalBounced} bounced` : ''}`,
+    ];
+    const ok = await copyToClipboard(lines.join('\n'));
+    if (ok) {
+      setCopiedReport(true);
+      window.setTimeout(() => setCopiedReport(false), 1800);
+    }
+  }
+
   return (
     <motion.section
       initial={{ opacity: 0, y: 10 }}
@@ -78,42 +108,58 @@ export function ShiftAnalyticsCard({
           </p>
         </div>
 
-        <div
-          role="group"
-          aria-label="Shift summary timeframe"
-          className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg self-start sm:self-auto"
-        >
-          {(
-            [
-              { id: 'today', label: 'Today' },
-              { id: '7d', label: '7d' },
-              { id: '14d', label: '14d' },
-              { id: 'all', label: 'All' },
-            ] as const
-          ).map((opt) => {
-            const active = range === opt.id;
-            return (
-              <button
-                key={opt.id}
-                type="button"
-                onClick={() => setRange(opt.id)}
-                className={`relative px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                  active
-                    ? 'text-slate-900 dark:text-white'
-                    : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                }`}
-              >
-                {active && (
-                  <motion.span
-                    layoutId="shiftRangeActive"
-                    transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                    className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
-                  />
-                )}
-                <span className="relative z-10">{opt.label}</span>
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+          <div
+            role="group"
+            aria-label="Shift summary timeframe"
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg"
+          >
+            {(
+              [
+                { id: 'today', label: 'Today' },
+                { id: '7d', label: '7d' },
+                { id: '14d', label: '14d' },
+                { id: 'all', label: 'All' },
+              ] as const
+            ).map((opt) => {
+              const active = range === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  onClick={() => setRange(opt.id)}
+                  className={`relative px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                    active
+                      ? 'text-slate-900 dark:text-white'
+                      : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                  }`}
+                >
+                  {active && (
+                    <motion.span
+                      layoutId="shiftRangeActive"
+                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                      className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                    />
+                  )}
+                  <span className="relative z-10">{opt.label}</span>
+                </button>
+              );
+            })}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => void handleCopyShiftReport()}
+            title="Copy Day & Night shift summary for WhatsApp or Slack"
+            className="btn-press inline-flex items-center gap-1.5 px-2.5 py-1.5 text-[11px] font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-200 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {copiedReport ? (
+              <Check className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
+            ) : (
+              <Copy className="w-3.5 h-3.5 text-slate-500 dark:text-slate-400" />
+            )}
+            {copiedReport ? 'Copied report' : 'Copy report'}
+          </button>
         </div>
       </div>
 

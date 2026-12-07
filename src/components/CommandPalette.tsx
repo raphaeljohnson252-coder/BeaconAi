@@ -4,6 +4,7 @@ import {
   ArrowRight,
   BarChart3,
   Download,
+  Flame,
   Link2,
   Mail,
   Moon,
@@ -18,7 +19,7 @@ import {
 import type { TrackedEmailComputed, WorkShift } from '../types';
 import { formatRelativeTime } from '../lib/format';
 
-type NavTab = 'overview' | 'emails' | 'create' | 'muse' | 'links';
+type NavTab = 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links';
 
 interface CommandPaletteProps {
   open: boolean;
@@ -161,6 +162,15 @@ export function CommandPalette({
         icon: Mail,
         keywords: 'tracked emails table inbox sent bounced list',
         onSelect: run(() => onNavigate('emails')),
+      },
+      {
+        id: 'nav-insights',
+        section: 'Navigate',
+        title: 'Insights & Hot Leads',
+        subtitle: 'Follow-up queue, best Lagos sending hours, and campaign scorecards',
+        icon: Flame,
+        keywords: 'insights hot leads follow up overdue best hour campaign analytics',
+        onSelect: run(() => onNavigate('insights')),
       },
       {
         id: 'nav-muse',

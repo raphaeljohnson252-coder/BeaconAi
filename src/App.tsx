@@ -12,6 +12,7 @@ import {
   CornerUpLeft,
   ExternalLink,
   Eye,
+  Flame,
   Link2,
   LogOut,
   Mail,
@@ -98,17 +99,19 @@ import { TrackedEmailsView } from './components/TrackedEmailsView';
 import { CreateTrackerView } from './components/CreateTrackerView';
 import { MuseConnectView } from './components/MuseConnectView';
 import { LinksAnalyticsView } from './components/LinksAnalyticsView';
+import { InsightsView } from './components/InsightsView';
 import { EmailDetailDrawer } from './components/EmailDetailDrawer';
 import { SidebarGlassVessel } from './components/SidebarGlassVessel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { CommandPalette } from './components/CommandPalette';
 
-type NavTab = 'overview' | 'emails' | 'create' | 'muse' | 'links';
+type NavTab = 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links';
 
 const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof BarChart3 }> = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
   { id: 'emails', label: 'Tracked Emails', icon: Mail },
+  { id: 'insights', label: 'Insights & Leads', icon: Flame },
   { id: 'create', label: 'Create Tracker', icon: Plus },
   { id: 'muse', label: 'Muse AI Connect', icon: Plug },
   { id: 'links', label: 'Link Analytics', icon: Link2 },
@@ -198,6 +201,7 @@ function WorkspaceApp() {
 
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
   const [shiftFilter, setShiftFilter] = useState<'all' | WorkShift>('all');
+  const [campaignFilterPreset, setCampaignFilterPreset] = useState<string>('all');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isDark, setIsDark] = useState<boolean>(getInitialDarkMode);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(getInitialSoundEnabled);
@@ -1450,12 +1454,24 @@ function WorkspaceApp() {
                       campaigns={dashboardData.campaigns}
                       gmailConnected={Boolean(gmailToken)}
                       shiftFilter={shiftFilter}
+                      initialCampaignFilter={campaignFilterPreset}
                       onShiftFilterChange={setShiftFilter}
                       onConnectGmail={handleConnectGmail}
                       onSelectEmail={(id) => setSelectedEmailId(id)}
                       onNavigateCreate={() => handleNavigate('create')}
                       onTestOpen={handleTestOpen}
                       onExportCsv={(list) => downloadEmailsCsv(list)}
+                    />
+                  )}
+                  {activeTab === 'insights' && (
+                    <InsightsView
+                      emails={dashboardData.emails}
+                      onSelectEmail={(id) => setSelectedEmailId(id)}
+                      onInspectCampaign={(campaign) => {
+                        setCampaignFilterPreset(campaign);
+                        setShiftFilter('all');
+                        handleNavigate('emails');
+                      }}
                     />
                   )}
                   {activeTab === 'create' && (
@@ -1665,7 +1681,7 @@ function WorkspaceApp() {
           className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0F1624]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800/90 pb-[env(safe-area-inset-bottom)]"
         >
           <div className="grid grid-cols-5 h-15">
-            {NAV_ITEMS.map((item) => {
+            {NAV_ITEMS.filter((item) => item.id !== 'links').map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               const shortLabel =
@@ -1673,11 +1689,11 @@ function WorkspaceApp() {
                   ? 'Home'
                   : item.id === 'emails'
                     ? 'Emails'
-                    : item.id === 'create'
-                      ? 'New'
-                      : item.id === 'muse'
-                        ? 'Muse AI'
-                        : 'Links';
+                    : item.id === 'insights'
+                      ? 'Leads'
+                      : item.id === 'create'
+                        ? 'New'
+                        : 'Muse AI';
               const issueCount =
                 item.id === 'emails'
                   ? dashboardData.metrics.bouncedEmails + dashboardData.metrics.rateLimitedEmails
