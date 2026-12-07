@@ -202,6 +202,96 @@ html.dark * {
   animation: vesselBubbleRise 4.8s ease-in-out 2.6s infinite;
 }
 
+/* GPU-composited running liquid flow animations for DailyWaveChart */
+@keyframes chartLiquidFlow {
+  0% {
+    transform: translate3d(-280px, 0, 0);
+  }
+  100% {
+    transform: translate3d(0px, 0, 0);
+  }
+}
+
+@keyframes chartLiquidFlowReverse {
+  0% {
+    transform: translate3d(0px, 0, 0);
+  }
+  100% {
+    transform: translate3d(-280px, 0, 0);
+  }
+}
+
+@keyframes chartSheenSweep {
+  0% {
+    transform: translate3d(-320px, 0, 0);
+  }
+  100% {
+    transform: translate3d(960px, 0, 0);
+  }
+}
+
+@keyframes chartCrestRun {
+  0% {
+    stroke-dashoffset: 320;
+  }
+  100% {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes chartBubbleDrift {
+  0% {
+    transform: translate3d(0px, 12px, 0) scale(0.7);
+    opacity: 0;
+  }
+  20% {
+    opacity: 0.65;
+  }
+  80% {
+    opacity: 0.35;
+  }
+  100% {
+    transform: translate3d(42px, -36px, 0) scale(1.1);
+    opacity: 0;
+  }
+}
+
+.chart-liquid-fast {
+  animation: chartLiquidFlow 4.2s linear infinite;
+  will-change: transform;
+}
+
+.chart-liquid-slow {
+  animation: chartLiquidFlow 7.4s linear infinite;
+  will-change: transform;
+}
+
+.chart-liquid-back {
+  animation: chartLiquidFlowReverse 6.4s linear infinite;
+  will-change: transform;
+}
+
+.chart-liquid-sheen {
+  animation: chartSheenSweep 4.8s cubic-bezier(0.37, 0, 0.63, 1) infinite;
+  will-change: transform;
+}
+
+.chart-crest-run {
+  animation: chartCrestRun 3.2s linear infinite;
+}
+
+.chart-bubble-a {
+  animation: chartBubbleDrift 3.9s ease-in-out infinite;
+}
+
+.chart-bubble-b {
+  animation: chartBubbleDrift 5.1s ease-in-out 1.2s infinite;
+}
+
+.chart-bubble-c {
+  animation: chartBubbleDrift 4.5s ease-in-out 2.3s infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

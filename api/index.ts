@@ -2019,6 +2019,16 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
                         description:
                           'Optional self-preview grace window in seconds (defaults to your workspace setting, typically 30s)',
                       },
+                      safeMode: {
+                        type: 'boolean',
+                        description:
+                          'Optional per-request override for account Safe Mode (false forces pixel generation even if dashboard Safe Mode is enabled; true creates a no-pixel tracker)',
+                      },
+                      requirePixel: {
+                        type: 'boolean',
+                        description:
+                          'If true and Safe Mode would suppress the pixel, returns 409 SAFE_MODE_ACTIVE without creating an empty-pixel tracker',
+                      },
                       links: {
                         type: 'array',
                         description: 'Optional URLs to wrap with click tracking',
@@ -2037,7 +2047,8 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
               },
             },
             responses: {
-              '201': { description: 'Tracking pixel and tracked links created' },
+              '201': { description: 'Tracking pixel and tracked links created (includes pixelSuppressed and reason flags)' },
+              '409': { description: 'Account Safe Mode (No Pixel) is enabled and requirePixel was true' },
             },
           },
         },
@@ -2138,7 +2149,34 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       const pixelToken = generateToken(14);
       const nowIso = new Date().toISOString();
       const baseUrl = trackingCfg.baseUrl;
-      const safeNoPixelMode = trackingCfg.safeNoPixelMode;
+      const safeNoPixelMode =
+        typeof body?.safeMode === 'boolean' ? body.safeMode : trackingCfg.safeNoPixelMode;
+      const requirePixel = body?.requirePixel === true;
+
+      if (safeNoPixelMode && requirePixel) {
+        const requestId = createRequestId();
+        logApiError({
+          route: '/api/connect/create-tracker',
+          errorCode: 'SAFE_MODE_ACTIVE',
+          message: 'Pixel suppressed because account Safe Mode (No Pixel) is enabled.',
+          requestId,
+          status: 409,
+        });
+        res.status(409).json({
+          error:
+            'Account Safe Mode (No Pixel) is currently enabled in the BeaconMail dashboard. Disable it in Overview, Sidebar, or Muse AI Connect, or pass {"safeMode": false} to force pixel generation.',
+          code: 'SAFE_MODE_ACTIVE',
+          errorCode: 'SAFE_MODE_ACTIVE',
+          safeMode: true,
+          pixelSuppressed: true,
+          reason:
+            typeof body?.safeMode === 'boolean'
+              ? 'request_safe_mode_enabled'
+              : 'account_safe_mode_enabled',
+          requestId,
+        });
+        return;
+      }
 
       const { links: parsedLinks, error: linkError } = parseLinksArray(body?.links, nowIso);
       if (linkError) {
@@ -2311,6 +2349,12 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       // Gmail accounts never embed shared tracking hosts while still logging shifts, bounces & replies.
       const pixelUrl = safeNoPixelMode ? '' : `${baseUrl}/i/${pixelToken}.png`;
       const pixelHtml = safeNoPixelMode ? '' : buildStealthPixelHtml(pixelUrl);
+      const pixelSuppressed = safeNoPixelMode;
+      const reason = safeNoPixelMode
+        ? typeof body?.safeMode === 'boolean'
+          ? 'request_safe_mode_enabled'
+          : 'account_safe_mode_enabled'
+        : null;
 
       res.status(201).json({
         id: emailId,
@@ -2319,6 +2363,16 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         subject,
         campaign,
         safeMode: safeNoPixelMode,
+        pixelSuppressed,
+        reason,
+        ...(pixelSuppressed
+          ? {
+              message:
+                reason === 'account_safe_mode_enabled'
+                  ? 'Safe Mode (No Pixel) is enabled in your BeaconMail dashboard (Overview / Sidebar / Muse AI Connect). Turn it off or pass {"safeMode": false} to resume pixel generation.'
+                  : 'Safe Mode (No Pixel) was requested via safeMode: true; pixel and link wrappers were intentionally omitted.',
+            }
+          : {}),
         pixelUrl,
         pixelHtml,
         links: parsedLinks.map((l) => ({

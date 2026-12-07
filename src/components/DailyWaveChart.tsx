@@ -90,7 +90,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
   const [phase, setPhase] = useState(0);
   const svgRef = useRef<SVGSVGElement | null>(null);
 
-  // Smooth, low-overhead traveling liquid wave phase (pauses automatically for reduced motion or hidden tab)
+  // Smooth running liquid wave phase (pauses automatically for reduced motion or hidden tab)
   useEffect(() => {
     const media = window.matchMedia('(prefers-reduced-motion: reduce)');
     if (media.matches) return;
@@ -101,7 +101,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
     const tick = (now: number) => {
       if (document.visibilityState === 'visible') {
         const dt = Math.min(0.05, (now - lastTime) / 1000);
-        setPhase((prev) => (prev + dt * 1.45) % (Math.PI * 200));
+        setPhase((prev) => (prev + dt * 2.85) % (Math.PI * 200));
       }
       lastTime = now;
       rafId = window.requestAnimationFrame(tick);
@@ -197,11 +197,11 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
       const x = padLeft + t * stepX;
       const baseY = interpVal <= 0 ? baselineY - 3 : baselineY - Math.max(10, (interpVal / maxDayValue) * usableH);
 
-      // Gentle traveling fluid ripple (stronger on crests, calm near zero)
-      const energy = interpVal > 0 ? 1 : 0.45;
+      // Running liquid surface swell traveling continuously from left to right
+      const energy = interpVal > 0 ? 1 : 0.42;
       const ripple =
-        Math.sin(t * 1.15 - phase + phaseOffset) * 2.4 * ampScale * energy +
-        Math.cos(t * 2.1 + phase * 0.65 + phaseOffset) * 0.9 * ampScale * energy;
+        Math.sin(t * 1.35 - phase + phaseOffset) * 4.4 * ampScale * energy +
+        Math.cos(t * 2.4 - phase * 1.35 + phaseOffset) * 1.8 * ampScale * energy;
 
       const y = Math.min(baselineY - 1.5, Math.max(padTop - 4, baseY + ripple));
       pts.push({ x, y });
@@ -210,9 +210,46 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
   };
 
   const sentFrontPts = showSent ? sampleWavePoints(getSentMetric, 0, 1.0) : [];
-  const sentGhostPts = showSent ? sampleWavePoints((d) => getSentMetric(d) * 0.86, 1.45, 1.35) : [];
-  const opensPts = showEngagement ? sampleWavePoints((d) => d.opens, 2.2, 0.85) : [];
-  const clicksPts = showEngagement ? sampleWavePoints((d) => d.clicks, 3.6, 0.65) : [];
+  const sentGhostPts = showSent ? sampleWavePoints((d) => getSentMetric(d) * 0.91, 1.85, 1.35) : [];
+  const opensPts = showEngagement ? sampleWavePoints((d) => d.opens, 2.6, 0.9) : [];
+  const clicksPts = showEngagement ? sampleWavePoints((d) => d.clicks, 3.8, 0.65) : [];
+
+  const sentFrontArea = useMemo(
+    () => (sentFrontPts.length > 0 ? buildClosedAreaPath(sentFrontPts, baselineY) : ''),
+    [sentFrontPts, baselineY]
+  );
+  const sentFrontLine = useMemo(
+    () => (sentFrontPts.length > 0 ? buildSmoothSplinePath(sentFrontPts) : ''),
+    [sentFrontPts]
+  );
+  const opensArea = useMemo(
+    () => (opensPts.length > 0 ? buildClosedAreaPath(opensPts, baselineY) : ''),
+    [opensPts, baselineY]
+  );
+  const opensLine = useMemo(
+    () => (opensPts.length > 0 ? buildSmoothSplinePath(opensPts) : ''),
+    [opensPts]
+  );
+
+  // Seamless 280px repeating liquid ribbon path (spans -280..1120 so translate3d(-280px -> 0) loops invisibly)
+  const buildFlowRibbon = (yMid: number, amp: number, thickness: number): string => {
+    const period = 280;
+    const half = period / 2;
+    let top = `M -280 ${yMid}`;
+    for (let x = -280; x < 1120; x += period) {
+      top += ` Q ${x + half * 0.5} ${yMid - amp}, ${x + half} ${yMid} T ${x + period} ${yMid}`;
+    }
+    let bottom = ` L 1120 ${yMid + thickness}`;
+    for (let x = 1120; x > -280; x -= period) {
+      bottom += ` Q ${x - half * 0.5} ${yMid + thickness + amp * 0.75}, ${x - half} ${yMid + thickness} T ${x - period} ${yMid + thickness}`;
+    }
+    return `${top}${bottom} Z`;
+  };
+
+  const liquidRibbonUpper = useMemo(() => buildFlowRibbon(78, 12, 26), []);
+  const liquidRibbonMid = useMemo(() => buildFlowRibbon(118, 10, 28), []);
+  const liquidRibbonLower = useMemo(() => buildFlowRibbon(148, 8, 22), []);
+  const opensRibbon = useMemo(() => buildFlowRibbon(132, 9, 24), []);
 
   const activeDay = hoveredIndex !== null ? dailySeries[hoveredIndex] : null;
   const activeAnchor = hoveredIndex !== null ? exactPoints[hoveredIndex] : null;
@@ -344,15 +381,15 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
           <defs>
             {/* Electric-blue primary sent wave fill */}
             <linearGradient id={`sent-fill-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.42" />
-              <stop offset="45%" stopColor="#2563EB" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#2563EB" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="#38BDF8" stopOpacity="0.48" />
+              <stop offset="48%" stopColor="#2563EB" stopOpacity="0.26" />
+              <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.04" />
             </linearGradient>
 
             {/* Deeper ghost harmonic sent wave fill */}
             <linearGradient id={`sent-ghost-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.22" />
-              <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.0" />
+              <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.28" />
+              <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.02" />
             </linearGradient>
 
             {/* Electric-blue crest stroke gradient */}
@@ -362,11 +399,26 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
               <stop offset="100%" stopColor="#2563EB" />
             </linearGradient>
 
+            {/* Running luminous sheen sweeping across the liquid */}
+            <linearGradient id={`liquid-sheen-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
+              <stop offset="0%" stopColor="#7DD3FC" stopOpacity="0" />
+              <stop offset="50%" stopColor="#E0F2FE" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#7DD3FC" stopOpacity="0" />
+            </linearGradient>
+
             {/* Emerald opens wave fill */}
             <linearGradient id={`opens-fill-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#10B981" stopOpacity="0.28" />
-              <stop offset="100%" stopColor="#10B981" stopOpacity="0.01" />
+              <stop offset="0%" stopColor="#10B981" stopOpacity="0.34" />
+              <stop offset="100%" stopColor="#10B981" stopOpacity="0.03" />
             </linearGradient>
+
+            {/* Clip paths to keep running liquid currents neatly inside each wave */}
+            <clipPath id={`sent-clip-${uid}`}>
+              {sentFrontArea && <path d={sentFrontArea} />}
+            </clipPath>
+            <clipPath id={`opens-clip-${uid}`}>
+              {opensArea && <path d={opensArea} />}
+            </clipPath>
 
             {/* Subtle luminous wave glow */}
             <filter id={`wave-glow-${uid}`} x="-10%" y="-25%" width="120%" height="150%">
@@ -404,7 +456,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
             strokeWidth="1"
           />
 
-          {/* Secondary Ghost Harmonic Wave (Emails Sent Depth Layer) */}
+          {/* Secondary Ghost Harmonic Wave (Counter-phase Liquid Swell) */}
           {showSent && sentGhostPts.length > 0 && (
             <path
               d={buildClosedAreaPath(sentGhostPts, baselineY)}
@@ -412,37 +464,97 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
             />
           )}
 
-          {/* Primary Flowing Liquid Wave (Emails Sent) */}
-          {showSent && sentFrontPts.length > 0 && (
+          {/* Primary Running Liquid Wave (Emails Sent) */}
+          {showSent && sentFrontArea && (
             <>
+              <path d={sentFrontArea} fill={`url(#sent-fill-${uid})`} />
+
+              {/* Running internal liquid currents, sheen sweep & drifting bubbles */}
+              <g clipPath={`url(#sent-clip-${uid})`} pointerEvents="none">
+                <path
+                  d={liquidRibbonUpper}
+                  fill="#7DD3FC"
+                  opacity="0.22"
+                  className="chart-liquid-fast"
+                />
+                <path
+                  d={liquidRibbonMid}
+                  fill="#38BDF8"
+                  opacity="0.18"
+                  className="chart-liquid-back"
+                />
+                <path
+                  d={liquidRibbonLower}
+                  fill="#93C5FD"
+                  opacity="0.16"
+                  className="chart-liquid-slow"
+                />
+                <rect
+                  x="0"
+                  y={padTop}
+                  width="240"
+                  height={usableH + 10}
+                  fill={`url(#liquid-sheen-${uid})`}
+                  className="chart-liquid-sheen"
+                />
+                {/* Subtle micro-bubbles drifting forward inside the liquid */}
+                <circle cx="140" cy="154" r="2.2" fill="#E0F2FE" className="chart-bubble-a" />
+                <circle cx="340" cy="148" r="1.8" fill="#BAE6FD" className="chart-bubble-b" />
+                <circle cx="540" cy="158" r="2.4" fill="#E0F2FE" className="chart-bubble-c" />
+                <circle cx="710" cy="150" r="1.9" fill="#BAE6FD" className="chart-bubble-a" />
+              </g>
+
+              {/* Base crest line */}
               <path
-                d={buildClosedAreaPath(sentFrontPts, baselineY)}
-                fill={`url(#sent-fill-${uid})`}
-              />
-              <path
-                d={buildSmoothSplinePath(sentFrontPts)}
+                d={sentFrontLine}
                 fill="none"
                 stroke={`url(#sent-stroke-${uid})`}
-                strokeWidth="2.4"
+                strokeWidth="2.5"
                 strokeLinecap="round"
                 filter={`url(#wave-glow-${uid})`}
+              />
+              {/* Flowing liquid specular highlight gliding continuously along the top surface */}
+              <path
+                d={sentFrontLine}
+                fill="none"
+                stroke="#E0F2FE"
+                strokeWidth="1.75"
+                strokeLinecap="round"
+                strokeDasharray="64 256"
+                opacity="0.85"
+                className="chart-crest-run"
               />
             </>
           )}
 
-          {/* Opens Wave Layer */}
-          {showEngagement && opensPts.length > 0 && (
+          {/* Opens Running Liquid Layer */}
+          {showEngagement && opensArea && (
             <>
+              <path d={opensArea} fill={`url(#opens-fill-${uid})`} />
+              <g clipPath={`url(#opens-clip-${uid})`} pointerEvents="none">
+                <path
+                  d={opensRibbon}
+                  fill="#6EE7B7"
+                  opacity="0.22"
+                  className="chart-liquid-fast"
+                />
+              </g>
               <path
-                d={buildClosedAreaPath(opensPts, baselineY)}
-                fill={`url(#opens-fill-${uid})`}
-              />
-              <path
-                d={buildSmoothSplinePath(opensPts)}
+                d={opensLine}
                 fill="none"
                 stroke="#10B981"
                 strokeWidth="2"
                 strokeLinecap="round"
+              />
+              <path
+                d={opensLine}
+                fill="none"
+                stroke="#A7F3D0"
+                strokeWidth="1.35"
+                strokeLinecap="round"
+                strokeDasharray="48 272"
+                opacity="0.75"
+                className="chart-crest-run"
               />
             </>
           )}

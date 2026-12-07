@@ -586,7 +586,7 @@ async function runTests(): Promise<void> {
       'User profile ignore_initial_seconds (30s) must filter immediate post-send preview fetches'
     );
 
-    // 8c. Safe Delivery Mode (No Pixel) logs the tracker cleanly with empty pixelHtml & unwrapped links
+    // 8c. Safe Delivery Mode (No Pixel) logs the tracker cleanly with explicit pixelSuppressed & reason
     const safeCreateRes = await fetch(`${base}/api/connect/create-tracker`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${safeUserKey}`, 'Content-Type': 'application/json' },
@@ -600,23 +600,121 @@ async function runTests(): Promise<void> {
     assert.equal(safeCreateRes.status, 201);
     const safeTracker = (await safeCreateRes.json()) as {
       safeMode: boolean;
+      pixelSuppressed: boolean;
+      reason: string | null;
+      message?: string;
       pixelUrl: string;
       pixelHtml: string;
       links: Array<{ trackedUrl: string; originalUrl: string }>;
     };
     assert.equal(safeTracker.safeMode, true);
+    assert.equal(safeTracker.pixelSuppressed, true);
+    assert.equal(safeTracker.reason, 'account_safe_mode_enabled');
+    assert.ok(typeof safeTracker.message === 'string' && safeTracker.message.length > 0);
     assert.equal(safeTracker.pixelUrl, '');
     assert.equal(safeTracker.pixelHtml, '');
     assert.equal(safeTracker.links[0].trackedUrl, 'https://example.com/deck');
+
+    // 8d. requirePixel: true under Safe Mode returns 409 SAFE_MODE_ACTIVE without creating an orphan tracker
+    const requirePixelRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${safeUserKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'blocked-when-safe@corp.example.com',
+        subject: 'Requires Pixel',
+        campaign: 'safe-mode-wave',
+        requirePixel: true,
+      }),
+    });
+    assert.equal(requirePixelRes.status, 409);
+    const requirePixelJson = (await requirePixelRes.json()) as Record<string, unknown>;
+    assert.equal(requirePixelJson.errorCode, 'SAFE_MODE_ACTIVE');
+    assert.equal(requirePixelJson.pixelSuppressed, true);
+    assert.equal(requirePixelJson.reason, 'account_safe_mode_enabled');
+
+    // 8e. Explicit safeMode: false overrides dashboard Safe Mode for a single request
+    const overrideRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${safeUserKey}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        recipient: 'override@corp.example.com',
+        subject: 'Force Pixel',
+        campaign: 'safe-mode-override',
+        safeMode: false,
+      }),
+    });
+    assert.equal(overrideRes.status, 201);
+    const overrideJson = (await overrideRes.json()) as {
+      safeMode: boolean;
+      pixelSuppressed: boolean;
+      reason: string | null;
+      pixelUrl: string;
+      pixelHtml: string;
+    };
+    assert.equal(overrideJson.safeMode, false);
+    assert.equal(overrideJson.pixelSuppressed, false);
+    assert.equal(overrideJson.reason, null);
+    assert.ok(overrideJson.pixelUrl.endsWith('.png'));
+    assert.equal(validateStealthPixelHtml(overrideJson.pixelHtml).valid, true);
 
     const safeStats = (await (
       await fetch(`${base}/api/connect/stats?campaign=safe-mode-wave`, {
         headers: { Authorization: `Bearer ${safeUserKey}` },
       })
     ).json()) as { summary: Record<string, number> };
-    assert.equal(safeStats.summary.totalTracked, 1, 'Safe Mode sends must still be counted in stats & shifts');
+    assert.equal(
+      safeStats.summary.totalTracked,
+      1,
+      'Safe Mode send must be counted while rejected requirePixel request creates 0 orphan rows'
+    );
 
-    console.log('ALL 8 AUDIT & REGRESSION TESTS PASSED (100% GREEN)');
+    // -----------------------------------------------------------------------
+    // TEST 9: 400-Tracker High-Volume Acceptance Test (No Silent Rate Limit)
+    // -----------------------------------------------------------------------
+    let firstWavePixelUrl = '';
+    for (let i = 0; i < 400; i++) {
+      const res = await fetch(`${base}/api/connect/create-tracker`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${key2}`, 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          recipient: `wave400_${i}@example.com`,
+          subject: `Christmas Outreach #${i + 1}`,
+          campaign: 'scale-400-acceptance',
+        }),
+      });
+      assert.equal(res.status, 201, `Tracker #${i + 1} must succeed with 201`);
+      const body = (await res.json()) as {
+        safeMode: boolean;
+        pixelSuppressed: boolean;
+        reason: string | null;
+        pixelUrl: string;
+        pixelHtml: string;
+      };
+      assert.equal(body.safeMode, false);
+      assert.equal(body.pixelSuppressed, false);
+      assert.equal(body.reason, null);
+      assert.ok(body.pixelUrl.includes('/i/') && body.pixelUrl.endsWith('.png'));
+      assert.equal(validateStealthPixelHtml(body.pixelHtml).valid, true);
+      if (i === 0) firstWavePixelUrl = body.pixelUrl;
+    }
+
+    // Open the first tracker from the 400-email run and verify stats reflect all 400 + 1 view
+    const waveOpenRes = await fetch(firstWavePixelUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0 Safari/537.36' },
+    });
+    assert.equal(waveOpenRes.status, 200);
+    const wave400Stats = (await (
+      await fetch(`${base}/api/connect/stats?campaign=scale-400-acceptance&limit=50&offset=0`, {
+        headers: { Authorization: `Bearer ${key2}` },
+      })
+    ).json()) as { summary: Record<string, number>; pagination: { total: number; hasMore: boolean } };
+    assert.equal(wave400Stats.summary.totalTracked, 400);
+    assert.equal(wave400Stats.summary.openedEmails, 1);
+    assert.equal(wave400Stats.summary.totalViews, 1);
+    assert.equal(wave400Stats.pagination.total, 400);
+    assert.equal(wave400Stats.pagination.hasMore, true);
+
+    console.log('ALL 9 AUDIT, REGRESSION & 400-TRACKER ACCEPTANCE TESTS PASSED (100% GREEN)');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
