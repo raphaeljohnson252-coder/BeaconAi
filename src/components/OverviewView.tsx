@@ -100,7 +100,7 @@ export function OverviewView({
   return (
     <div className="space-y-6">
       {/* Crisp Editorial Workspace Context Row */}
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2 pb-1">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-1">
         <div>
           <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
             Outreach pulse
@@ -130,14 +130,52 @@ export function OverviewView({
             ) : null}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onNavigate('emails')}
-          className="group inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 transition-colors self-start sm:self-auto whitespace-nowrap cursor-pointer"
-        >
-          <span>Inspect full ledger</span>
-          <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
-        </button>
+
+        <div className="flex flex-wrap items-center gap-3 self-start md:self-auto">
+          {/* Above-the-fold 1-click Delivery Mode Switch */}
+          <div
+            role="group"
+            aria-label="Quick delivery protection mode"
+            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-lg"
+          >
+            <button
+              type="button"
+              disabled={togglingSafeMode}
+              aria-pressed={!safeMode}
+              onClick={() => void handleSwitchMode(false)}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                !safeMode
+                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              Stealth PNG
+            </button>
+            <button
+              type="button"
+              disabled={togglingSafeMode}
+              aria-pressed={safeMode}
+              onClick={() => void handleSwitchMode(true)}
+              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+                safeMode
+                  ? 'bg-emerald-600 dark:bg-emerald-500 text-white shadow-xs'
+                  : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+              }`}
+            >
+              <Shield className="w-3.5 h-3.5 shrink-0" />
+              Safe Mode (No Pixel)
+            </button>
+          </div>
+
+          <button
+            type="button"
+            onClick={() => onNavigate('emails')}
+            className="group inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>Inspect full ledger</span>
+            <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
+          </button>
+        </div>
       </div>
 
       {/* KPI Strip — Interactive Pointer Spotlight + Animated Tabular Roll-ups */}

@@ -22,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  Shield,
   ShieldCheck,
   Sun,
   Volume2,
@@ -206,6 +207,7 @@ function WorkspaceApp() {
   const [muteRemainingSec, setMuteRemainingSec] = useState<number>(0);
   const [blockerModalOpen, setBlockerModalOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [togglingSafeMode, setTogglingSafeMode] = useState(false);
 
   const [gmailToken, setGmailToken] = useState<string | null>(() => getGmailAccessToken());
   const [gmailPreviouslyLinked, setGmailPreviouslyLinked] = useState(false);
@@ -714,10 +716,19 @@ function WorkspaceApp() {
 
   const handleToggleSafeMode = useCallback(
     async (enabled: boolean) => {
-      await handleSaveWorkspaceConfig({
-        customBaseUrl: enabled ? SAFE_NO_PIXEL_URL : '',
-        ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
-      });
+      setTogglingSafeMode(true);
+      setRuntimeError(null);
+      try {
+        await handleSaveWorkspaceConfig({
+          customBaseUrl: enabled ? SAFE_NO_PIXEL_URL : '',
+          ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
+        });
+      } catch (err) {
+        setRuntimeError(err instanceof Error ? err.message : 'Unable to switch Safe Mode right now.');
+        throw err;
+      } finally {
+        setTogglingSafeMode(false);
+      }
     },
     [appConfig.ignoreInitialSeconds, handleSaveWorkspaceConfig]
   );
@@ -920,6 +931,40 @@ function WorkspaceApp() {
           <span>{soundEnabled ? 'Chime On' : 'Muted'}</span>
         </button>
       </div>
+
+      {/* 1-Click Safe Mode (No Pixel) Toggle */}
+      <button
+        type="button"
+        disabled={togglingSafeMode}
+        aria-pressed={appConfig.safeNoPixelMode}
+        onClick={() => void handleToggleSafeMode(!appConfig.safeNoPixelMode).catch(() => {})}
+        title="Turn on Safe Mode (No Pixel) to stop Gmail tracking blocks without changing your API key"
+        className={`w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+          appConfig.safeNoPixelMode
+            ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/70'
+            : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700/80'
+        }`}
+      >
+        <span className="inline-flex items-center gap-2">
+          <Shield
+            className={`w-3.5 h-3.5 shrink-0 ${
+              appConfig.safeNoPixelMode
+                ? 'text-emerald-600 dark:text-emerald-400'
+                : 'text-slate-500 dark:text-slate-400'
+            }`}
+          />
+          Safe Mode (No Pixel)
+        </span>
+        <span
+          className={`text-[11px] font-mono font-semibold ${
+            appConfig.safeNoPixelMode
+              ? 'text-emerald-700 dark:text-emerald-400'
+              : 'text-slate-400 dark:text-slate-500'
+          }`}
+        >
+          {togglingSafeMode ? '...' : appConfig.safeNoPixelMode ? 'ON' : 'OFF'}
+        </span>
+      </button>
 
       {/* Permanent Self-View Blocker Setup Button */}
       <button
