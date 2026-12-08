@@ -80,9 +80,37 @@ CREATE TABLE IF NOT EXISTS public.connector_keys (
 CREATE INDEX IF NOT EXISTS idx_connector_keys_owner_created
   ON public.connector_keys (owner_uid, created_at DESC);
 
+CREATE TABLE IF NOT EXISTS public.site_visits (
+  id TEXT PRIMARY KEY,
+  visitor_id TEXT NOT NULL,
+  path TEXT NOT NULL DEFAULT '/',
+  referrer_host TEXT NOT NULL DEFAULT '',
+  device TEXT NOT NULL DEFAULT 'Unknown' CHECK (device IN ('Desktop', 'Mobile', 'Tablet', 'Bot', 'Unknown')),
+  browser TEXT NOT NULL DEFAULT 'Other',
+  country TEXT NOT NULL DEFAULT '',
+  ip_hash TEXT NOT NULL DEFAULT '',
+  user_uid TEXT NOT NULL DEFAULT '',
+  timestamp TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_site_visits_ts
+  ON public.site_visits (timestamp DESC);
+
+CREATE INDEX IF NOT EXISTS idx_site_visits_visitor_ts
+  ON public.site_visits (visitor_id, timestamp DESC);
+
+CREATE TABLE IF NOT EXISTS public.admin_users (
+  uid TEXT PRIMARY KEY,
+  email TEXT NOT NULL DEFAULT '',
+  granted_by TEXT NOT NULL DEFAULT '',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 -- Lock down direct public/anon table access; all queries run through verified server API routes
 ALTER TABLE public.user_profiles ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tracked_emails ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.link_tokens ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.tracking_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.connector_keys ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.site_visits ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.admin_users ENABLE ROW LEVEL SECURITY;

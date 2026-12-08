@@ -117,6 +117,36 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["ownerUid", "keyHash", "totalTracked", "openedEmails", "totalViews", "totalClicks", "recentEmails", "updatedAt"]
+    },
+    "AdminRecord": {
+      "title": "AdminRecord",
+      "description": "Server-or-admin-managed RBAC grant marking a verified user UID as a BeaconMail admin.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 254 },
+        "grantedBy": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "grantedBy", "createdAt"]
+    },
+    "SiteVisit": {
+      "title": "SiteVisit",
+      "description": "PII-free website traffic visit record storing anonymous visitor hash, route path, referrer host, device, browser, and country.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "visitorId": { "type": "string", "minLength": 4, "maxLength": 64, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "path": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "referrerHost": { "type": "string", "maxLength": 160 },
+        "device": { "type": "string", "enum": ["Desktop", "Mobile", "Tablet", "Bot", "Unknown"] },
+        "browser": { "type": "string", "maxLength": 60 },
+        "country": { "type": "string", "maxLength": 8 },
+        "ipHash": { "type": "string", "maxLength": 32 },
+        "userUid": { "type": "string", "maxLength": 128 },
+        "timestamp": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "visitorId", "path", "referrerHost", "device", "browser", "country", "ipHash", "userUid", "timestamp"]
     }
   },
   "firestore": {
@@ -130,11 +160,11 @@
     },
     "/museTrackers/{emailId}": {
       "schema": { "$ref": "#/entities/TrackedEmail" },
-      "description": "Tracked emails created via the Muse AI API connector, readable only by ownerUid."
+      "description": "Tracked emails created via the Muse AI API connector, readable only by ownerUid or verified admin."
     },
     "/pixelTokens/{token}": {
       "schema": { "$ref": "#/entities/PixelToken" },
-      "description": "PII-free pixel token registry for 1x1 GIF open tracking."
+      "description": "PII-free pixel token registry for open tracking."
     },
     "/linkTokens/{linkToken}": {
       "schema": { "$ref": "#/entities/LinkToken" },
@@ -142,7 +172,7 @@
     },
     "/trackingEvents/{eventId}": {
       "schema": { "$ref": "#/entities/TrackingEvent" },
-      "description": "Immutable open and click tracking events readable only by ownerUid."
+      "description": "Immutable open and click tracking events readable only by ownerUid or verified admin."
     },
     "/connectorKeys/{keyHash}": {
       "schema": { "$ref": "#/entities/ConnectorKey" },
@@ -151,6 +181,14 @@
     "/connectorKeys/{keyHash}/snapshots/{snapshotId}": {
       "schema": { "$ref": "#/entities/ConnectorSnapshot" },
       "description": "Sanitized per-key stats snapshot for Muse AI GET /api/connect/stats."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminRecord" },
+      "description": "Admin role grants managed strictly by verified admins."
+    },
+    "/siteVisits/{visitId}": {
+      "schema": { "$ref": "#/entities/SiteVisit" },
+      "description": "Immutable website traffic visit logs readable strictly by verified admins."
     }
   }
 }

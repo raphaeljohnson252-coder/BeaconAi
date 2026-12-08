@@ -14,18 +14,20 @@ import {
   Search,
   ShieldCheck,
   Sun,
+  Users,
   X,
 } from 'lucide-react';
 import type { TrackedEmailComputed, WorkShift } from '../types';
 import { formatRelativeTime } from '../lib/format';
 
-type NavTab = 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links';
+type NavTab = 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links' | 'admin';
 
 interface CommandPaletteProps {
   open: boolean;
   onClose: () => void;
   emails: TrackedEmailComputed[];
   isDark: boolean;
+  isAdmin?: boolean;
   gmailConnected: boolean;
   onNavigate: (tab: NavTab) => void;
   onSelectEmail: (emailId: string) => void;
@@ -52,6 +54,7 @@ export function CommandPalette({
   onClose,
   emails,
   isDark,
+  isAdmin = false,
   gmailConnected,
   onNavigate,
   onSelectEmail,
@@ -190,9 +193,23 @@ export function CommandPalette({
         keywords: 'link analytics clicks ctr urls',
         onSelect: run(() => onNavigate('links')),
       },
+      ...(isAdmin
+        ? [
+            {
+              id: 'nav-admin',
+              section: 'Navigate' as const,
+              title: 'Traffic & Users (Admin)',
+              subtitle: 'Website visitors, referrers, registered accounts, and admin roles',
+              icon: Users,
+              keywords: 'admin traffic visitors users analytics roles',
+              onSelect: run(() => onNavigate('admin')),
+            },
+          ]
+        : []),
     ];
   }, [
     gmailConnected,
+    isAdmin,
     isDark,
     onClose,
     onExportCsv,

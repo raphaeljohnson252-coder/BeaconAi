@@ -21,3 +21,4 @@
 10. **Javascript URI Injection**: User attempts to create `/linkTokens/{tok}` with `destinationUrl: "javascript:alert(1)"` -> `PERMISSION_DENIED`.
 11. **ID Poisoning / Oversized String**: Attacker writes a 500-character document ID or 5000-character `subject` -> `PERMISSION_DENIED`.
 12. **Blanket Token Enumeration**: Unauthenticated or authenticated caller attempts `list(/pixelTokens)` or `list(/linkTokens)` -> `PERMISSION_DENIED`.
+13. **Admin Self-Escalation / Unverified Admin Spoof**: Non-admin attempts `create(/admins/selfUid)` or `list(/siteVisits)` or `list(/users)` -> `PERMISSION_DENIED`.

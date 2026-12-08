@@ -27,6 +27,8 @@ class InMemorySupabase {
     tracked_emails: [],
     link_tokens: [],
     tracking_events: [],
+    site_visits: [],
+    admin_users: [],
   };
   failNextOnTable: Record<string, string | null> = {};
   maxRowsPerResponse = 1000;
@@ -37,7 +39,7 @@ class InMemorySupabase {
     const orders: Array<{ col: string; ascending: boolean }> = [];
     let rangeSpec: { from: number; to: number } | null = null;
     let limitCount: number | null = null;
-    let mode: 'select' | 'insert' | 'update' | 'upsert' = 'select';
+    let mode: 'select' | 'insert' | 'update' | 'upsert' | 'delete' = 'select';
     let payload: Row[] | Row | null = null;
     let headOnly = false;
 
@@ -89,6 +91,11 @@ class InMemorySupabase {
         return { data: null, error: null };
       }
 
+      if (mode === 'delete') {
+        self.tables[table] = rows.filter((row) => !filters.every((fn) => fn(row)));
+        return { data: null, error: null };
+      }
+
       let matched = rows.filter((r) => filters.every((fn) => fn(r)));
       if (orders.length > 0) {
         matched = [...matched].sort((a, b) => {
@@ -134,6 +141,10 @@ class InMemorySupabase {
       update(data: Row) {
         mode = 'update';
         payload = data;
+        return builder;
+      },
+      delete() {
+        mode = 'delete';
         return builder;
       },
       eq(col: string, val: unknown) {
@@ -225,7 +236,31 @@ async function runTests(): Promise<void> {
     verifyUser: async (req) => {
       const token = (req.header('authorization') || '').replace(/^Bearer\s+/i, '').trim();
       if (token === 'fb_token_heavy') {
-        return { uid: 'user_heavy', email: 'heavy@example.com', displayName: 'Heavy Sender' };
+        return { uid: 'user_heavy', email: 'heavy@example.com', displayName: 'Heavy Sender', emailVerified: true };
+      }
+      if (token === 'fb_token_admin') {
+        return {
+          uid: 'user_owner_admin',
+          email: 'raphael.johnson252@gmail.com',
+          displayName: 'Workspace Owner',
+          emailVerified: true,
+        };
+      }
+      if (token === 'fb_token_unverified_admin') {
+        return {
+          uid: 'user_spoof',
+          email: 'raphael.johnson252@gmail.com',
+          displayName: 'Spoofed Unverified',
+          emailVerified: false,
+        };
+      }
+      if (token === 'fb_token_member') {
+        return {
+          uid: 'user_profile',
+          email: 'profile@example.com',
+          displayName: 'Profile User',
+          emailVerified: true,
+        };
       }
       return null;
     },
@@ -817,7 +852,102 @@ async function runTests(): Promise<void> {
     assert.equal(reliabilityStats.summary.totalViews, 1, 'Retried open event must persist and count in stats');
     assert.equal(reliabilityStats.emails[0]?.recipientName, 'Alias Recipient');
 
-    console.log('ALL 10 AUDIT, REGRESSION & RELIABILITY TESTS PASSED (100% GREEN)');
+    // -----------------------------------------------------------------------
+    // TEST 11: Website Traffic Telemetry & Private Admin RBAC Enforcement
+    // -----------------------------------------------------------------------
+    // Non-admin & unverified admin spoof MUST be rejected with 403
+    const memberAdminRes = await fetch(`${base}/api/admin/overview`, {
+      headers: { Authorization: 'Bearer fb_token_member' },
+    });
+    assert.equal(memberAdminRes.status, 403, 'Non-admin user must receive 403 on /api/admin/overview');
+
+    const spoofAdminRes = await fetch(`${base}/api/admin/overview`, {
+      headers: { Authorization: 'Bearer fb_token_unverified_admin' },
+    });
+    assert.equal(spoofAdminRes.status, 403, 'Unverified email matching admin address must be rejected with 403');
+
+    // Record a guest visit and an authenticated user visit
+    const guestVisitRes = await fetch(`${base}/api/analytics/visit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 Version/17.0 Mobile/15E148 Safari/604.1',
+        'x-vercel-ip-country': 'NG',
+      },
+      body: JSON.stringify({
+        visitorId: 'v_guest_alpha123',
+        path: '/sign-in?utm_source=twitter',
+        referrer: 'https://t.co/somepost',
+      }),
+    });
+    assert.equal(guestVisitRes.status, 200);
+
+    const authVisitRes = await fetch(`${base}/api/analytics/visit`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: 'Bearer fb_token_member',
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36',
+        'x-vercel-ip-country': 'US',
+      },
+      body: JSON.stringify({
+        visitorId: 'v_member_beta456',
+        path: '/overview',
+        referrer: 'https://google.com/search?q=beaconmail',
+      }),
+    });
+    assert.equal(authVisitRes.status, 200);
+
+    // Verified owner admin gets complete traffic + user analytics
+    const adminOverviewRes = await fetch(`${base}/api/admin/overview?days=14`, {
+      headers: { Authorization: 'Bearer fb_token_admin' },
+    });
+    assert.equal(adminOverviewRes.status, 200);
+    const adminOverview = (await adminOverviewRes.json()) as {
+      trafficTableReady: boolean;
+      summary: { totalVisits: number; uniqueVisitors: number; signedInVisits: number; guestVisits: number; totalUsers: number };
+      topPages: Array<{ label: string; count: number }>;
+      topReferrers: Array<{ label: string; count: number }>;
+      countries: Array<{ label: string; count: number }>;
+      users: Array<{ uid: string; email: string; isAdmin: boolean }>;
+    };
+    assert.equal(adminOverview.trafficTableReady, true);
+    assert.equal(adminOverview.summary.totalVisits, 2);
+    assert.equal(adminOverview.summary.uniqueVisitors, 2);
+    assert.equal(adminOverview.summary.guestVisits, 1);
+    assert.equal(adminOverview.summary.signedInVisits, 1);
+    assert.ok(adminOverview.topPages.some((p) => p.label === '/sign-in'), 'Query string stripped from visit path');
+    assert.ok(adminOverview.topReferrers.some((r) => r.label === 't.co'));
+    assert.ok(adminOverview.countries.some((c) => c.label === 'NG'));
+
+    // Grant admin role to user_profile, verify they gain access, then revoke and verify 403 again
+    const grantRes = await fetch(`${base}/api/admin/roles`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb_token_admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUid: 'user_profile', grant: true }),
+    });
+    assert.equal(grantRes.status, 200);
+
+    const grantedStatus = (await (
+      await fetch(`${base}/api/admin/status`, {
+        headers: { Authorization: 'Bearer fb_token_member' },
+      })
+    ).json()) as { isAdmin: boolean };
+    assert.equal(grantedStatus.isAdmin, true, 'Granted user must immediately see admin status');
+
+    const revokeRes = await fetch(`${base}/api/admin/roles`, {
+      method: 'POST',
+      headers: { Authorization: 'Bearer fb_token_admin', 'Content-Type': 'application/json' },
+      body: JSON.stringify({ targetUid: 'user_profile', grant: false }),
+    });
+    assert.equal(revokeRes.status, 200);
+
+    const revokedAdminRes = await fetch(`${base}/api/admin/overview`, {
+      headers: { Authorization: 'Bearer fb_token_member' },
+    });
+    assert.equal(revokedAdminRes.status, 403, 'Revoked user must immediately lose admin access');
+
+    console.log('ALL 11 AUDIT, REGRESSION, RELIABILITY & ADMIN RBAC TESTS PASSED (100% GREEN)');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -1,5 +1,5 @@
 import type { User } from 'firebase/auth';
-import type { ApiKeySummary, CreatedApiKeyResponse } from '../types';
+import type { AdminOverviewPayload, ApiKeySummary, CreatedApiKeyResponse } from '../types';
 import type { StoredEmailDoc, StoredEventDoc, UserProfileRecord } from './firestoreStore';
 
 export type StorageBackend = 'supabase' | 'firestore';
@@ -167,6 +167,7 @@ export interface WorkspaceBootstrapPayload {
   emails: StoredEmailDoc[];
   events: StoredEventDoc[];
   apiKeys: ApiKeySummary[];
+  isAdmin?: boolean;
 }
 
 export async function workspaceBootstrap(user: User): Promise<WorkspaceBootstrapPayload> {
@@ -250,5 +251,90 @@ export async function workspaceGenerateKey(user: User, name: string): Promise<Cr
 export async function workspaceRevokeKey(user: User, keyHash: string): Promise<void> {
   await workspaceFetch<{ ok: boolean }>(user, `/api/workspace/keys/${encodeURIComponent(keyHash)}`, {
     method: 'DELETE',
+  });
+}
+
+// =========================================================================
+// Website Traffic Telemetry & Private Admin Analytics Helpers
+// =========================================================================
+const VISITOR_ID_STORAGE_KEY = 'beaconmail-visitor-id';
+const recentVisitDedup = new Map<string, number>();
+
+function getOrCreateVisitorId(): string {
+  try {
+    const saved = localStorage.getItem(VISITOR_ID_STORAGE_KEY);
+    if (saved && /^[a-zA-Z0-9_-]{4,64}$/.test(saved)) {
+      return saved;
+    }
+    const bytes = new Uint8Array(9);
+    crypto.getRandomValues(bytes);
+    const id = `v_${Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')}`;
+    localStorage.setItem(VISITOR_ID_STORAGE_KEY, id);
+    return id;
+  } catch {
+    return `v_${Date.now().toString(36)}`;
+  }
+}
+
+export async function recordSiteVisit(path: string, user?: User | null): Promise<void> {
+  const normalizedPath = path.startsWith('/') ? path : `/${path}`;
+  const dedupKey = `${user?.uid || 'guest'}:${normalizedPath}`;
+  const now = Date.now();
+  const lastSent = recentVisitDedup.get(dedupKey) || 0;
+  if (now - lastSent < 10_000) return;
+  recentVisitDedup.set(dedupKey, now);
+
+  try {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (user) {
+      try {
+        const idToken = await user.getIdToken();
+        if (idToken) {
+          headers.Authorization = `Bearer ${idToken}`;
+        }
+      } catch {
+        // Record anonymous visit if token retrieval fails
+      }
+    }
+    await fetch('/api/analytics/visit', {
+      method: 'POST',
+      headers,
+      cache: 'no-store',
+      keepalive: true,
+      body: JSON.stringify({
+        visitorId: getOrCreateVisitorId(),
+        path: normalizedPath,
+        referrer: typeof document !== 'undefined' ? document.referrer || '' : '',
+      }),
+    });
+  } catch {
+    // Non-blocking background analytics
+  }
+}
+
+export async function fetchAdminStatus(user: User): Promise<{ isAdmin: boolean; isBootstrap: boolean }> {
+  try {
+    return await workspaceFetch<{ isAdmin: boolean; isBootstrap: boolean }>(
+      user,
+      `/api/admin/status?_t=${Date.now()}`
+    );
+  } catch {
+    return { isAdmin: false, isBootstrap: false };
+  }
+}
+
+export async function fetchAdminOverview(user: User, days: 7 | 14 | 30): Promise<AdminOverviewPayload> {
+  return workspaceFetch<AdminOverviewPayload>(
+    user,
+    `/api/admin/overview?days=${days}&_t=${Date.now()}`
+  );
+}
+
+export async function updateAdminRole(user: User, targetUid: string, grant: boolean): Promise<void> {
+  await workspaceFetch<{ ok: boolean }>(user, '/api/admin/roles', {
+    method: 'POST',
+    body: { targetUid, grant },
   });
 }

@@ -226,3 +226,70 @@ export interface CreatedApiKeyResponse {
   key: ApiKeySummary;
   secretKey: string;
 }
+
+export interface AdminUserSummary {
+  uid: string;
+  email: string;
+  displayName: string;
+  isAdmin: boolean;
+  isBootstrapAdmin: boolean;
+  trackedEmails: number;
+  opens: number;
+  clicks: number;
+  activeApiKeys: number;
+  createdAt: string;
+  lastActiveAt: string;
+}
+
+export interface AdminSiteVisit {
+  id: string;
+  visitorId: string;
+  path: string;
+  referrerHost: string;
+  device: 'Desktop' | 'Mobile' | 'Tablet' | 'Bot' | 'Unknown';
+  browser: string;
+  country: string;
+  userEmail: string;
+  userName: string;
+  timestamp: string;
+}
+
+export interface AdminDailyTrafficPoint {
+  date: string;
+  label: string;
+  visits: number;
+  uniqueVisitors: number;
+  signups: number;
+}
+
+export interface AdminOverviewPayload {
+  storage: 'supabase' | 'firestore';
+  trafficTableReady: boolean;
+  adminTableReady: boolean;
+  days: number;
+  generatedAt: string;
+  summary: {
+    totalVisits: number;
+    visitsToday: number;
+    uniqueVisitors: number;
+    uniqueVisitorsToday: number;
+    activeNow15m: number;
+    signedInVisits: number;
+    guestVisits: number;
+    totalUsers: number;
+    activeUsers7d: number;
+    newUsersInRange: number;
+    totalTrackedEmails: number;
+    totalOpens: number;
+    totalClicks: number;
+    activeApiKeys: number;
+  };
+  dailyTraffic: AdminDailyTrafficPoint[];
+  topPages: Array<{ label: string; count: number; uniqueVisitors: number }>;
+  topReferrers: Array<{ label: string; count: number }>;
+  devices: Array<{ label: string; count: number }>;
+  browsers: Array<{ label: string; count: number }>;
+  countries: Array<{ label: string; count: number }>;
+  recentVisits: AdminSiteVisit[];
+  users: AdminUserSummary[];
+}

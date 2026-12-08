@@ -155,6 +155,7 @@ interface VerifiedUser {
   uid: string;
   email: string;
   displayName: string;
+  emailVerified?: boolean;
 }
 
 const verifiedTokenCache = new Map<string, { user: VerifiedUser; expiresAt: number }>();
@@ -199,6 +200,7 @@ async function verifyFirebaseUser(req: Request): Promise<VerifiedUser | null> {
           localId?: string;
           email?: string;
           displayName?: string;
+          emailVerified?: boolean;
           disabled?: boolean;
         }>;
       };
@@ -209,6 +211,7 @@ async function verifyFirebaseUser(req: Request): Promise<VerifiedUser | null> {
         uid: account.localId,
         email: typeof account.email === 'string' ? account.email : '',
         displayName: typeof account.displayName === 'string' ? account.displayName : '',
+        emailVerified: Boolean(account.emailVerified),
       };
 
       // Bounded short-lived cache (60s) to keep workspace polling fast
@@ -913,6 +916,124 @@ async function updateConnectorSnapshot(
   }
 }
 
+const BOOTSTRAP_ADMIN_EMAIL = 'raphael.johnson252@gmail.com';
+
+interface StoredSiteVisitRow {
+  id: string;
+  visitor_id: string;
+  path: string;
+  referrer_host: string;
+  device: 'Desktop' | 'Mobile' | 'Tablet' | 'Bot' | 'Unknown';
+  browser: string;
+  country: string;
+  ip_hash: string;
+  user_uid: string;
+  timestamp: string;
+}
+
+const MAX_MEMORY_VISITS = 5000;
+const memorySiteVisits: StoredSiteVisitRow[] = [];
+const visitRateWindowMap = new Map<string, { count: number; resetAt: number }>();
+
+function getConfiguredAdminEmails(): Set<string> {
+  const set = new Set<string>([BOOTSTRAP_ADMIN_EMAIL]);
+  const raw = (process.env.ADMIN_EMAILS || '').trim();
+  if (raw) {
+    for (const part of raw.split(',')) {
+      const cleaned = part.trim().toLowerCase();
+      if (cleaned && cleaned.includes('@')) {
+        set.add(cleaned);
+      }
+    }
+  }
+  return set;
+}
+
+function isMissingRelationError(err: { code?: string; message?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.code === '42P01' || err.code === 'PGRST205') return true;
+  const msg = String(err.message || '');
+  return /does not exist|could not find the table|relation .* does not exist/i.test(msg);
+}
+
+function parseVisitorUa(uaRaw: string): {
+  device: 'Desktop' | 'Mobile' | 'Tablet' | 'Bot' | 'Unknown';
+  browser: string;
+} {
+  const ua = uaRaw || '';
+  if (!ua) return { device: 'Unknown', browser: 'Other' };
+  if (/bot|crawler|spider|headless|curl|wget|python-requests|lighthouse|slurp|bingpreview/i.test(ua)) {
+    return { device: 'Bot', browser: 'Bot' };
+  }
+  const device: 'Desktop' | 'Mobile' | 'Tablet' = /ipad|tablet|playbook|silk/i.test(ua)
+    ? 'Tablet'
+    : /mobi|iphone|ipod|android.*mobile|windows phone/i.test(ua)
+      ? 'Mobile'
+      : 'Desktop';
+
+  let browser = 'Other';
+  if (/edg\//i.test(ua)) browser = 'Edge';
+  else if (/opr\/|opera/i.test(ua)) browser = 'Opera';
+  else if (/firefox\/|fxios/i.test(ua)) browser = 'Firefox';
+  else if (/chrome\/|crios/i.test(ua)) browser = 'Chrome';
+  else if (/safari\//i.test(ua)) browser = 'Safari';
+
+  return { device, browser };
+}
+
+function extractReferrerHost(rawRef: unknown, reqHost: string): string {
+  if (typeof rawRef !== 'string') return '';
+  const trimmed = rawRef.trim();
+  if (!trimmed || trimmed.length > 1024) return '';
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return '';
+    const host = parsed.hostname.toLowerCase();
+    const selfHost = reqHost.split(':')[0].toLowerCase();
+    if (!host || host === selfHost) return '';
+    return host.slice(0, 160);
+  } catch {
+    return '';
+  }
+}
+
+function normalizeVisitPath(rawPath: unknown): string {
+  if (typeof rawPath !== 'string') return '/';
+  const cleaned = rawPath.trim().split('?')[0].split('#')[0];
+  if (!cleaned) return '/';
+  const withSlash = cleaned.startsWith('/') ? cleaned : `/${cleaned}`;
+  return withSlash.slice(0, 160);
+}
+
+async function resolveAdminAccess(
+  user: VerifiedUser | null,
+  supabase: SupabaseClient | null
+): Promise<{ isAdmin: boolean; isBootstrap: boolean }> {
+  if (!user || user.emailVerified !== true) {
+    return { isAdmin: false, isBootstrap: false };
+  }
+  const normalizedEmail = (user.email || '').trim().toLowerCase();
+  const isBootstrap = normalizedEmail === BOOTSTRAP_ADMIN_EMAIL;
+  if (isBootstrap || getConfiguredAdminEmails().has(normalizedEmail)) {
+    return { isAdmin: true, isBootstrap };
+  }
+  if (supabase) {
+    try {
+      const { data, error } = await supabase
+        .from('admin_users')
+        .select('uid')
+        .eq('uid', user.uid)
+        .maybeSingle();
+      if (!error && data && typeof (data as { uid?: unknown }).uid === 'string') {
+        return { isAdmin: true, isBootstrap: false };
+      }
+    } catch {
+      // Table may not exist yet; treat as non-admin
+    }
+  }
+  return { isAdmin: false, isBootstrap: false };
+}
+
 export interface TrackingAppDeps {
   supabase?: SupabaseClient | null;
   verifyUser?: (req: Request) => Promise<VerifiedUser | null>;
@@ -1243,11 +1364,13 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         revoked: Boolean(row.revoked),
       }));
 
+      const adminAccess = await resolveAdminAccess(user, supabase);
+
       res.set({
         'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
         Pragma: 'no-cache',
       });
-      res.json({ profile, emails, events, apiKeys });
+      res.json({ profile, emails, events, apiKeys, isAdmin: adminAccess.isAdmin });
     } catch (err) {
       console.error('Workspace bootstrap error:', err);
       res.status(500).json({ error: 'Unable to load workspace.' });
@@ -3027,6 +3150,603 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       return;
     }
     await runLegacyRecoveryForOwner(user.uid, res, '/api/workspace/recover-legacy');
+  });
+
+  // =========================================================================
+  // WEBSITE TRAFFIC TELEMETRY & PRIVATE ADMIN ANALYTICS ROUTES
+  // =========================================================================
+  app.post('/api/analytics/visit', async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    try {
+      const ipHash = hashClientIp(req);
+      const now = Date.now();
+      if (visitRateWindowMap.size > 5000) {
+        visitRateWindowMap.clear();
+      }
+      const bucket = visitRateWindowMap.get(ipHash);
+      if (bucket && bucket.resetAt > now) {
+        if (bucket.count >= 30) {
+          res.status(200).json({ ok: true, throttled: true });
+          return;
+        }
+        bucket.count += 1;
+      } else {
+        visitRateWindowMap.set(ipHash, { count: 1, resetAt: now + 60_000 });
+      }
+
+      const body = (req.body || {}) as Record<string, unknown>;
+      const rawVisitor = typeof body.visitorId === 'string' ? body.visitorId.trim() : '';
+      const visitorId = /^[a-zA-Z0-9_-]{4,64}$/.test(rawVisitor)
+        ? rawVisitor
+        : `v_${ipHash.slice(0, 14)}`;
+      const visitPath = normalizeVisitPath(body.path);
+      const reqHost = String(req.headers['x-forwarded-host'] || req.headers.host || '');
+      const referrerHost = extractReferrerHost(body.referrer, reqHost);
+      const ua = String(req.headers['user-agent'] || '');
+      const { device, browser } = parseVisitorUa(ua);
+      const rawCountry = String(
+        req.headers['x-vercel-ip-country'] || req.headers['cf-ipcountry'] || ''
+      )
+        .trim()
+        .toUpperCase();
+      const country = /^[A-Z]{2}$/.test(rawCountry) ? rawCountry : '';
+
+      // Only associate a userUid when verified via a valid Firebase Bearer token
+      let verifiedUid = '';
+      if (typeof req.headers.authorization === 'string' && req.headers.authorization.toLowerCase().startsWith('bearer ')) {
+        const verified = await resolveFirebaseUser(req);
+        if (verified?.uid && /^[a-zA-Z0-9_-]{1,128}$/.test(verified.uid)) {
+          verifiedUid = verified.uid;
+        }
+      }
+
+      const visitId = `vis_${crypto.randomBytes(8).toString('hex')}`;
+      const nowIso = new Date().toISOString();
+      const visitRow: StoredSiteVisitRow = {
+        id: visitId,
+        visitor_id: visitorId,
+        path: visitPath,
+        referrer_host: referrerHost,
+        device,
+        browser,
+        country,
+        ip_hash: ipHash,
+        user_uid: verifiedUid,
+        timestamp: nowIso,
+      };
+
+      const supabase = resolveSupabase();
+      if (supabase) {
+        const { error } = await supabase.from('site_visits').insert(visitRow);
+        if (error) {
+          if (isMissingRelationError(error)) {
+            memorySiteVisits.unshift(visitRow);
+            if (memorySiteVisits.length > MAX_MEMORY_VISITS) {
+              memorySiteVisits.length = MAX_MEMORY_VISITS;
+            }
+          } else {
+            console.error('Supabase site_visits insert error:', error.message);
+          }
+        }
+      } else {
+        try {
+          await fsCommit([
+            {
+              docPath: `siteVisits/${visitId}`,
+              fields: {
+                id: visitId,
+                visitorId,
+                path: visitPath,
+                referrerHost,
+                device,
+                browser,
+                country,
+                ipHash,
+                userUid: verifiedUid,
+              },
+              serverTimestampFields: ['timestamp'],
+              exists: false,
+            },
+          ]);
+        } catch {
+          memorySiteVisits.unshift(visitRow);
+          if (memorySiteVisits.length > MAX_MEMORY_VISITS) {
+            memorySiteVisits.length = MAX_MEMORY_VISITS;
+          }
+        }
+      }
+
+      res.status(200).json({ ok: true });
+    } catch {
+      res.status(200).json({ ok: true });
+    }
+  });
+
+  app.get('/api/admin/status', async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const user = await resolveFirebaseUser(req);
+    if (!user) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const access = await resolveAdminAccess(user, resolveSupabase());
+    res.json(access);
+  });
+
+  app.get('/api/admin/overview', async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store, no-cache, must-revalidate');
+    const supabase = resolveSupabase();
+    const user = await resolveFirebaseUser(req);
+    if (!user) {
+      sendApiError(res, 401, 'AUTH_REQUIRED', 'Authentication required.', '/api/admin/overview');
+      return;
+    }
+
+    const access = await resolveAdminAccess(user, supabase);
+    if (!access.isAdmin) {
+      sendApiError(res, 403, 'ADMIN_FORBIDDEN', 'Admin privileges are required to view site analytics.', '/api/admin/overview');
+      return;
+    }
+
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured on this server.' });
+      return;
+    }
+
+    const daysParam = Number(req.query.days);
+    const days = daysParam === 7 || daysParam === 30 ? daysParam : 14;
+    const nowMs = Date.now();
+    const rangeStartMs = nowMs - (days - 1) * 24 * 60 * 60 * 1000;
+    const rangeStartDate = new Date(rangeStartMs);
+    rangeStartDate.setUTCHours(0, 0, 0, 0);
+    const rangeStartIso = rangeStartDate.toISOString();
+
+    const paginateAll = async (
+      table: string,
+      columns: string,
+      orderCol: string,
+      tieCol: string,
+      maxRows: number,
+      gteFilter?: { col: string; val: string }
+    ): Promise<{ rows: Array<Record<string, unknown>>; missingTable: boolean; error: string | null }> => {
+      const all: Array<Record<string, unknown>> = [];
+      const seen = new Set<string>();
+      const BATCH = 1000;
+      let offset = 0;
+      let exactTotal: number | null = null;
+
+      while (offset < maxRows) {
+        let q = supabase
+          .from(table)
+          .select(columns, offset === 0 ? { count: 'exact' } : undefined)
+          .order(orderCol, { ascending: false })
+          .order(tieCol, { ascending: false })
+          .range(offset, offset + BATCH - 1);
+        if (gteFilter) {
+          q = q.gte(gteFilter.col, gteFilter.val);
+        }
+        const { data, error, count } = await q;
+        if (error) {
+          if (isMissingRelationError(error)) {
+            return { rows: [], missingTable: true, error: null };
+          }
+          return { rows: [], missingTable: false, error: error.message };
+        }
+        if (offset === 0 && typeof count === 'number' && Number.isFinite(count)) {
+          exactTotal = count;
+        }
+        const rows = (data || []) as unknown as Array<Record<string, unknown>>;
+        if (rows.length === 0) break;
+        for (const r of rows) {
+          const key = String(r[tieCol] ?? '');
+          if (!key || !seen.has(key)) {
+            if (key) seen.add(key);
+            all.push(r);
+          }
+        }
+        offset += rows.length;
+        if (exactTotal !== null ? offset >= exactTotal : rows.length < BATCH) break;
+      }
+
+      return { rows: all, missingTable: false, error: null };
+    };
+
+    try {
+      const [profilesRes, emailsRes, eventsRes, keysRes, adminsRes, visitsRes] = await Promise.all([
+        paginateAll('user_profiles', 'uid, email, display_name, created_at, updated_at', 'created_at', 'uid', 10000),
+        paginateAll('tracked_emails', 'id, owner_uid, created_at', 'created_at', 'id', 50000),
+        paginateAll('tracking_events', 'id, owner_uid, type, is_self_preview, timestamp', 'timestamp', 'id', 100000),
+        paginateAll('connector_keys', 'key_hash, owner_uid, revoked, last_used_at, created_at', 'created_at', 'key_hash', 10000),
+        paginateAll('admin_users', 'uid, email, granted_by, created_at', 'created_at', 'uid', 1000),
+        paginateAll(
+          'site_visits',
+          'id, visitor_id, path, referrer_host, device, browser, country, ip_hash, user_uid, timestamp',
+          'timestamp',
+          'id',
+          25000,
+          { col: 'timestamp', val: rangeStartIso }
+        ),
+      ]);
+
+      if (profilesRes.error || emailsRes.error || eventsRes.error || keysRes.error) {
+        sendApiError(res, 500, 'ADMIN_QUERY_FAILED', 'Unable to load admin analytics.', '/api/admin/overview', {
+          profiles: profilesRes.error,
+          emails: emailsRes.error,
+          events: eventsRes.error,
+          keys: keysRes.error,
+        });
+        return;
+      }
+
+      const trafficTableReady = !visitsRes.missingTable && !visitsRes.error;
+      const adminTableReady = !adminsRes.missingTable && !adminsRes.error;
+      const configuredAdmins = getConfiguredAdminEmails();
+      const dbAdminUids = new Set<string>(
+        adminsRes.rows.map((r) => String(r.uid || '')).filter(Boolean)
+      );
+
+      const visitRows: StoredSiteVisitRow[] = trafficTableReady
+        ? visitsRes.rows.map((r) => ({
+            id: String(r.id || ''),
+            visitor_id: String(r.visitor_id || ''),
+            path: String(r.path || '/'),
+            referrer_host: String(r.referrer_host || ''),
+            device: (r.device as StoredSiteVisitRow['device']) || 'Unknown',
+            browser: String(r.browser || 'Other'),
+            country: String(r.country || ''),
+            ip_hash: String(r.ip_hash || ''),
+            user_uid: String(r.user_uid || ''),
+            timestamp: normalizeUtcIso(r.timestamp) || new Date().toISOString(),
+          }))
+        : memorySiteVisits.filter((v) => Date.parse(v.timestamp) >= rangeStartDate.getTime());
+
+      // Per-user aggregations
+      const userStats = new Map<
+        string,
+        {
+          uid: string;
+          email: string;
+          displayName: string;
+          createdAt: string;
+          lastActiveAt: string;
+          trackedEmails: number;
+          opens: number;
+          clicks: number;
+          activeApiKeys: number;
+        }
+      >();
+
+      const bumpLastActive = (current: string, candidate: string): string => {
+        if (!candidate) return current;
+        if (!current) return candidate;
+        return Date.parse(candidate) > Date.parse(current) ? candidate : current;
+      };
+
+      for (const p of profilesRes.rows) {
+        const uid = String(p.uid || '');
+        if (!uid) continue;
+        const createdAt = normalizeUtcIso(p.created_at) || new Date().toISOString();
+        const updatedAt = normalizeUtcIso(p.updated_at) || createdAt;
+        userStats.set(uid, {
+          uid,
+          email: String(p.email || ''),
+          displayName: String(p.display_name || ''),
+          createdAt,
+          lastActiveAt: bumpLastActive(createdAt, updatedAt),
+          trackedEmails: 0,
+          opens: 0,
+          clicks: 0,
+          activeApiKeys: 0,
+        });
+      }
+
+      for (const em of emailsRes.rows) {
+        const uid = String(em.owner_uid || '');
+        if (!uid) continue;
+        const ts = normalizeUtcIso(em.created_at);
+        let entry = userStats.get(uid);
+        if (!entry) {
+          entry = {
+            uid,
+            email: '',
+            displayName: '',
+            createdAt: ts || new Date().toISOString(),
+            lastActiveAt: ts || new Date().toISOString(),
+            trackedEmails: 0,
+            opens: 0,
+            clicks: 0,
+            activeApiKeys: 0,
+          };
+          userStats.set(uid, entry);
+        }
+        entry.trackedEmails += 1;
+        entry.lastActiveAt = bumpLastActive(entry.lastActiveAt, ts);
+      }
+
+      let totalOpens = 0;
+      let totalClicks = 0;
+      for (const ev of eventsRes.rows) {
+        if (ev.is_self_preview === true) continue;
+        const uid = String(ev.owner_uid || '');
+        const entry = userStats.get(uid);
+        if (ev.type === 'click') {
+          totalClicks += 1;
+          if (entry) entry.clicks += 1;
+        } else {
+          totalOpens += 1;
+          if (entry) entry.opens += 1;
+        }
+      }
+
+      let activeApiKeys = 0;
+      for (const k of keysRes.rows) {
+        const uid = String(k.owner_uid || '');
+        const revoked = Boolean(k.revoked);
+        if (!revoked) {
+          activeApiKeys += 1;
+          const entry = userStats.get(uid);
+          if (entry) {
+            entry.activeApiKeys += 1;
+            const lastUsed = normalizeUtcIso(k.last_used_at);
+            entry.lastActiveAt = bumpLastActive(entry.lastActiveAt, lastUsed);
+          }
+        }
+      }
+
+      for (const v of visitRows) {
+        if (v.user_uid) {
+          const entry = userStats.get(v.user_uid);
+          if (entry) {
+            entry.lastActiveAt = bumpLastActive(entry.lastActiveAt, v.timestamp);
+          }
+        }
+      }
+
+      // Build daily buckets
+      const dailyMap = new Map<
+        string,
+        { date: string; label: string; visits: number; visitors: Set<string>; signups: number }
+      >();
+      const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+      for (let i = 0; i < days; i++) {
+        const d = new Date(rangeStartDate.getTime() + i * 24 * 60 * 60 * 1000);
+        const key = d.toISOString().slice(0, 10);
+        const label = `${months[d.getUTCMonth()]} ${d.getUTCDate()}`;
+        dailyMap.set(key, { date: key, label, visits: 0, visitors: new Set<string>(), signups: 0 });
+      }
+
+      const todayKey = new Date(nowMs).toISOString().slice(0, 10);
+      const fifteenMinAgoMs = nowMs - 15 * 60 * 1000;
+      const sevenDaysAgoMs = nowMs - 7 * 24 * 60 * 60 * 1000;
+
+      const uniqueAll = new Set<string>();
+      const uniqueToday = new Set<string>();
+      const activeNowSet = new Set<string>();
+      let visitsToday = 0;
+      let signedInVisits = 0;
+      let guestVisits = 0;
+
+      const pageCounts = new Map<string, { count: number; visitors: Set<string> }>();
+      const refCounts = new Map<string, number>();
+      const deviceCounts = new Map<string, number>();
+      const browserCounts = new Map<string, number>();
+      const countryCounts = new Map<string, number>();
+
+      for (const v of visitRows) {
+        const tsMs = Date.parse(v.timestamp);
+        const dayKey = v.timestamp.slice(0, 10);
+        const vid = v.visitor_id || v.ip_hash || v.id;
+        uniqueAll.add(vid);
+        if (dayKey === todayKey) {
+          visitsToday += 1;
+          uniqueToday.add(vid);
+        }
+        if (Number.isFinite(tsMs) && tsMs >= fifteenMinAgoMs) {
+          activeNowSet.add(vid);
+        }
+        if (v.user_uid) signedInVisits += 1;
+        else guestVisits += 1;
+
+        const bucket = dailyMap.get(dayKey);
+        if (bucket) {
+          bucket.visits += 1;
+          bucket.visitors.add(vid);
+        }
+
+        const pEntry = pageCounts.get(v.path) || { count: 0, visitors: new Set<string>() };
+        pEntry.count += 1;
+        pEntry.visitors.add(vid);
+        pageCounts.set(v.path, pEntry);
+
+        const refLabel = v.referrer_host || 'Direct / Bookmark';
+        refCounts.set(refLabel, (refCounts.get(refLabel) || 0) + 1);
+        deviceCounts.set(v.device || 'Unknown', (deviceCounts.get(v.device || 'Unknown') || 0) + 1);
+        browserCounts.set(v.browser || 'Other', (browserCounts.get(v.browser || 'Other') || 0) + 1);
+        if (v.country) {
+          countryCounts.set(v.country, (countryCounts.get(v.country) || 0) + 1);
+        }
+      }
+
+      let activeUsers7d = 0;
+      let newUsersInRange = 0;
+      const usersList = Array.from(userStats.values()).map((u) => {
+        const createdMs = Date.parse(u.createdAt);
+        const activeMs = Date.parse(u.lastActiveAt);
+        if (Number.isFinite(activeMs) && activeMs >= sevenDaysAgoMs) activeUsers7d += 1;
+        if (Number.isFinite(createdMs) && createdMs >= rangeStartDate.getTime()) {
+          newUsersInRange += 1;
+          const signupBucket = dailyMap.get(u.createdAt.slice(0, 10));
+          if (signupBucket) signupBucket.signups += 1;
+        }
+        const emailLower = u.email.trim().toLowerCase();
+        const isBootstrapAdmin = emailLower === BOOTSTRAP_ADMIN_EMAIL;
+        const isUserAdmin =
+          isBootstrapAdmin || configuredAdmins.has(emailLower) || dbAdminUids.has(u.uid);
+        return {
+          uid: u.uid,
+          email: u.email,
+          displayName: u.displayName || u.email.split('@')[0] || 'User',
+          isAdmin: isUserAdmin,
+          isBootstrapAdmin,
+          trackedEmails: u.trackedEmails,
+          opens: u.opens,
+          clicks: u.clicks,
+          activeApiKeys: u.activeApiKeys,
+          createdAt: u.createdAt,
+          lastActiveAt: u.lastActiveAt,
+        };
+      });
+      usersList.sort((a, b) => Date.parse(b.lastActiveAt) - Date.parse(a.lastActiveAt));
+
+      const toRanked = (map: Map<string, number>, max = 10) =>
+        Array.from(map.entries())
+          .map(([label, count]) => ({ label, count }))
+          .sort((a, b) => b.count - a.count)
+          .slice(0, max);
+
+      const topPages = Array.from(pageCounts.entries())
+        .map(([label, info]) => ({ label, count: info.count, uniqueVisitors: info.visitors.size }))
+        .sort((a, b) => b.count - a.count)
+        .slice(0, 12);
+
+      const recentVisits = visitRows.slice(0, 40).map((v) => {
+        const linkedUser = v.user_uid ? userStats.get(v.user_uid) : undefined;
+        return {
+          id: v.id,
+          visitorId: v.visitor_id,
+          path: v.path,
+          referrerHost: v.referrer_host || 'Direct',
+          device: v.device,
+          browser: v.browser,
+          country: v.country,
+          userEmail: linkedUser?.email || '',
+          userName: linkedUser?.displayName || '',
+          timestamp: v.timestamp,
+        };
+      });
+
+      res.json({
+        storage: 'supabase',
+        trafficTableReady,
+        adminTableReady,
+        days,
+        generatedAt: new Date().toISOString(),
+        summary: {
+          totalVisits: visitRows.length,
+          visitsToday,
+          uniqueVisitors: uniqueAll.size,
+          uniqueVisitorsToday: uniqueToday.size,
+          activeNow15m: activeNowSet.size,
+          signedInVisits,
+          guestVisits,
+          totalUsers: usersList.length,
+          activeUsers7d,
+          newUsersInRange,
+          totalTrackedEmails: emailsRes.rows.length,
+          totalOpens,
+          totalClicks,
+          activeApiKeys,
+        },
+        dailyTraffic: Array.from(dailyMap.values()).map((d) => ({
+          date: d.date,
+          label: d.label,
+          visits: d.visits,
+          uniqueVisitors: d.visitors.size,
+          signups: d.signups,
+        })),
+        topPages,
+        topReferrers: toRanked(refCounts, 10),
+        devices: toRanked(deviceCounts, 6),
+        browsers: toRanked(browserCounts, 8),
+        countries: toRanked(countryCounts, 10),
+        recentVisits,
+        users: usersList,
+      });
+    } catch (err) {
+      sendApiError(res, 500, 'ADMIN_OVERVIEW_ERROR', 'Unexpected error loading admin analytics.', '/api/admin/overview', {
+        message: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  app.post('/api/admin/roles', async (req: Request, res: Response) => {
+    res.set('Cache-Control', 'no-store');
+    const supabase = resolveSupabase();
+    const user = await resolveFirebaseUser(req);
+    if (!user) {
+      sendApiError(res, 401, 'AUTH_REQUIRED', 'Authentication required.', '/api/admin/roles');
+      return;
+    }
+    const access = await resolveAdminAccess(user, supabase);
+    if (!access.isAdmin) {
+      sendApiError(res, 403, 'ADMIN_FORBIDDEN', 'Admin privileges are required.', '/api/admin/roles');
+      return;
+    }
+    if (!supabase) {
+      res.status(503).json({ error: 'Supabase storage is not configured on this server.' });
+      return;
+    }
+
+    const body = (req.body || {}) as Record<string, unknown>;
+    const targetUid = typeof body.targetUid === 'string' ? body.targetUid.trim() : '';
+    const grant = Boolean(body.grant);
+    if (!/^[a-zA-Z0-9_-]{1,128}$/.test(targetUid)) {
+      res.status(400).json({ error: 'Valid targetUid is required.' });
+      return;
+    }
+
+    const { data: targetProfile, error: profErr } = await supabase
+      .from('user_profiles')
+      .select('uid, email')
+      .eq('uid', targetUid)
+      .maybeSingle();
+
+    if (profErr || !targetProfile) {
+      res.status(404).json({ error: 'Target user not found.' });
+      return;
+    }
+
+    const targetEmail = String((targetProfile as { email?: unknown }).email || '').trim().toLowerCase();
+    if (!grant && (targetEmail === BOOTSTRAP_ADMIN_EMAIL || targetUid === user.uid)) {
+      res.status(400).json({ error: 'You cannot revoke your own admin access or the workspace owner.' });
+      return;
+    }
+
+    if (grant) {
+      const { error } = await supabase.from('admin_users').upsert(
+        {
+          uid: targetUid,
+          email: targetEmail,
+          granted_by: user.uid,
+          created_at: new Date().toISOString(),
+        },
+        { onConflict: 'uid' }
+      );
+      if (error) {
+        if (isMissingRelationError(error)) {
+          res.status(503).json({
+            error: 'Run the SQL setup snippet in Supabase SQL Editor first to create the admin_users table.',
+          });
+          return;
+        }
+        res.status(500).json({ error: 'Unable to grant admin access.' });
+        return;
+      }
+    } else {
+      const { error } = await supabase.from('admin_users').delete().eq('uid', targetUid);
+      if (error) {
+        if (isMissingRelationError(error)) {
+          res.status(503).json({
+            error: 'Run the SQL setup snippet in Supabase SQL Editor first to create the admin_users table.',
+          });
+          return;
+        }
+        res.status(500).json({ error: 'Unable to revoke admin access.' });
+        return;
+      }
+    }
+
+    res.json({ ok: true, targetUid, grant });
   });
 
   return app;

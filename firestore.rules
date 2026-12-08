@@ -31,12 +31,30 @@ service cloud.firestore {
       return isVerifiedUser() && request.auth.uid == uid;
     }
 
+    function isBootstrapAdmin() {
+      return isVerifiedUser() &&
+        request.auth.token.email == 'raphael.johnson252@gmail.com';
+    }
+
+    function isAdmin() {
+      return isBootstrapAdmin() ||
+        (isVerifiedUser() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isValidOptionalId(id) {
+      return id is string && (id == '' || isValidId(id));
+    }
+
     function isValidToken(tok) {
       return tok is string && tok.size() >= 12 && tok.size() <= 64 && tok.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidVisitorId(vid) {
+      return vid is string && vid.size() >= 4 && vid.size() <= 64 && vid.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isValidKeyHash(hash) {
@@ -192,12 +210,40 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidAdminRecord(data, adminUid) {
+      return data.keys().hasAll(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'grantedBy', 'createdAt']) &&
+        data.uid is string && data.uid == adminUid && isValidId(data.uid) &&
+        data.email is string && data.email.size() <= 254 &&
+        data.grantedBy is string && data.grantedBy == request.auth.uid && isValidId(data.grantedBy) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSiteVisit(data, visitId) {
+      return data.keys().hasAll([
+          'id', 'visitorId', 'path', 'referrerHost', 'device', 'browser', 'country', 'ipHash', 'userUid', 'timestamp'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'visitorId', 'path', 'referrerHost', 'device', 'browser', 'country', 'ipHash', 'userUid', 'timestamp'
+        ]) &&
+        data.id is string && data.id == visitId && isValidId(data.id) &&
+        isValidVisitorId(data.visitorId) &&
+        data.path is string && data.path.size() >= 1 && data.path.size() <= 160 &&
+        data.referrerHost is string && data.referrerHost.size() <= 160 &&
+        data.device is string && data.device in ['Desktop', 'Mobile', 'Tablet', 'Bot', 'Unknown'] &&
+        data.browser is string && data.browser.size() <= 60 &&
+        data.country is string && data.country.size() <= 8 &&
+        data.ipHash is string && data.ipHash.size() <= 32 &&
+        isValidOptionalId(data.userUid) &&
+        data.timestamp is timestamp;
+    }
+
     // =========================================================================
     // 1. Private User Profile & Settings
     // =========================================================================
     match /users/{userId} {
-      allow get: if isVerifiedOwner(userId) && isValidId(userId);
-      allow list: if false;
+      allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId);
+      allow list: if isAdmin();
       allow create: if isVerifiedOwner(userId) &&
         isValidId(userId) &&
         isValidUserProfile(incoming(), userId) &&
@@ -217,8 +263,8 @@ service cloud.firestore {
 
       // 2. Private Dashboard-Created Tracked Emails
       match /emails/{emailId} {
-        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(emailId);
-        allow list: if isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid;
+        allow get: if (isVerifiedOwner(userId) || isAdmin()) && isValidId(userId) && isValidId(emailId);
+        allow list: if isAdmin() || (isVerifiedOwner(userId) && existing().ownerUid == request.auth.uid);
         allow create: if isVerifiedOwner(userId) &&
           isValidId(userId) &&
           isValidId(emailId) &&
@@ -232,11 +278,11 @@ service cloud.firestore {
     }
 
     // =========================================================================
-    // 3. Muse AI API-Created Tracked Emails (Readable Only by Owner)
+    // 3. Muse AI API-Created Tracked Emails (Readable Only by Owner or Admin)
     // =========================================================================
     match /museTrackers/{emailId} {
-      allow get: if isVerifiedUser() && isValidId(emailId) && existing().ownerUid == request.auth.uid;
-      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow get: if isValidId(emailId) && (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
       allow create: if isValidId(emailId) &&
         isValidTrackedEmail(incoming(), emailId) &&
         incoming().source == 'muse-api' &&
@@ -284,8 +330,8 @@ service cloud.firestore {
     // 6. Immutable Open & Click Tracking Events
     // =========================================================================
     match /trackingEvents/{eventId} {
-      allow get: if isVerifiedUser() && isValidId(eventId) && existing().ownerUid == request.auth.uid;
-      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow get: if isValidId(eventId) && (isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid));
+      allow list: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
       allow create: if isValidId(eventId) &&
         isValidTrackingEvent(incoming(), eventId) &&
         incoming().timestamp == request.time &&
@@ -312,7 +358,7 @@ service cloud.firestore {
     // =========================================================================
     match /connectorKeys/{keyHash} {
       allow get: if isValidKeyHash(keyHash);
-      allow list: if isVerifiedUser() && existing().ownerUid == request.auth.uid;
+      allow list: if isAdmin() || (isVerifiedUser() && existing().ownerUid == request.auth.uid);
       allow create: if isVerifiedUser() &&
         isValidKeyHash(keyHash) &&
         isValidConnectorKey(incoming(), keyHash) &&
@@ -363,6 +409,34 @@ service cloud.firestore {
           hasActiveConnectorKey(keyHash, existing().ownerUid);
         allow delete: if false;
       }
+    }
+
+    // =========================================================================
+    // 8. Admin Role Grants (Readable by Self or Admin, Managed by Admin Only)
+    // =========================================================================
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isVerifiedOwner(adminUid) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidId(adminUid) &&
+        isValidAdminRecord(incoming(), adminUid) &&
+        incoming().createdAt == request.time &&
+        exists(/databases/$(database)/documents/users/$(adminUid));
+      allow update: if false;
+      allow delete: if isAdmin() && isValidId(adminUid) && adminUid != request.auth.uid;
+    }
+
+    // =========================================================================
+    // 9. PII-Free Website Traffic Visits (Write-Only Public Telemetry, Admin Read)
+    // =========================================================================
+    match /siteVisits/{visitId} {
+      allow get: if isAdmin() && isValidId(visitId);
+      allow list: if isAdmin();
+      allow create: if isValidId(visitId) &&
+        isValidSiteVisit(incoming(), visitId) &&
+        incoming().timestamp == request.time;
+      allow update: if false;
+      allow delete: if false;
     }
   }
 }

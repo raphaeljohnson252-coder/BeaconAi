@@ -26,6 +26,7 @@ import {
   Shield,
   ShieldCheck,
   Sun,
+  Users,
   Volume2,
   VolumeX,
   X,
@@ -54,7 +55,9 @@ import type {
   WorkShift,
 } from './types';
 import {
+  fetchAdminStatus,
   fetchServerInfo,
+  recordSiteVisit,
   registerSenderShield,
   triggerTestOpen,
   workspaceBootstrap,
@@ -67,6 +70,7 @@ import {
   workspaceSaveConfig,
 } from './lib/api';
 import type { StorageBackend } from './lib/api';
+import { checkFirestoreAdminAccess } from './lib/firestoreAdmin';
 import {
   clearGmailMessageCache,
   fetchPixelFreeThreadMessages,
@@ -105,16 +109,18 @@ import { SidebarGlassVessel } from './components/SidebarGlassVessel';
 import { PWAInstallButton } from './components/PWAInstallButton';
 import { OfflineIndicator } from './components/OfflineIndicator';
 import { CommandPalette } from './components/CommandPalette';
+import { AdminAnalyticsView } from './components/AdminAnalyticsView';
 
-type NavTab = 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links';
+type NavTab = 'overview' | 'emails' | 'insights' | 'create' | 'muse' | 'links' | 'admin';
 
-const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof BarChart3 }> = [
+const NAV_ITEMS: Array<{ id: NavTab; label: string; icon: typeof BarChart3; adminOnly?: boolean }> = [
   { id: 'overview', label: 'Overview', icon: BarChart3 },
   { id: 'emails', label: 'Tracked Emails', icon: Mail },
   { id: 'insights', label: 'Insights & Leads', icon: Flame },
   { id: 'create', label: 'Create Tracker', icon: Plus },
   { id: 'muse', label: 'Muse AI Connect', icon: Plug },
   { id: 'links', label: 'Link Analytics', icon: Link2 },
+  { id: 'admin', label: 'Traffic & Users', icon: Users, adminOnly: true },
 ];
 
 function getInitialDarkMode(): boolean {
@@ -197,6 +203,7 @@ function WorkspaceApp() {
   const [events, setEvents] = useState<StoredEventDoc[]>([]);
   const [apiKeys, setApiKeys] = useState<ApiKeySummary[]>([]);
   const [loadingData, setLoadingData] = useState(true);
+  const [isAdmin, setIsAdmin] = useState(false);
   const [runtimeError, setRuntimeError] = useState<string | null>(null);
 
   const [selectedEmailId, setSelectedEmailId] = useState<string | null>(null);
@@ -281,6 +288,36 @@ function WorkspaceApp() {
       setStorageBackend(info.storageBackend);
     });
   }, []);
+
+  // Automatically record lightweight, PII-free website visits for guests and signed-in users
+  useEffect(() => {
+    if (!authReady) return;
+    const visitPath = user ? `/${activeTab}` : '/sign-in';
+    void recordSiteVisit(visitPath, user);
+  }, [authReady, user, activeTab]);
+
+  // Verify admin access securely on both Supabase and Firestore deployments
+  useEffect(() => {
+    if (!authReady || !user) {
+      setIsAdmin(false);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([
+      fetchAdminStatus(user),
+      storageBackend === 'firestore' ? checkFirestoreAdminAccess(user) : Promise.resolve(false),
+    ]).then(([serverRes, fsAdmin]) => {
+      if (cancelled) return;
+      const allowed = Boolean(serverRes.isAdmin || fsAdmin);
+      setIsAdmin(allowed);
+      if (!allowed) {
+        setActiveTab((prev) => (prev === 'admin' ? 'overview' : prev));
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [authReady, user, storageBackend]);
 
   // Live countdown ticker when 2-minute Sent-folder self-view mute is active
   useEffect(() => {
@@ -413,7 +450,7 @@ function WorkspaceApp() {
         // Ignore stale out-of-order responses that resolved after a newer request
         if (seq !== bootstrapSeqRef.current) return;
         // Skip React state updates when the polled payload is byte-identical
-        const digest = JSON.stringify([payload.profile, payload.emails, payload.events, payload.apiKeys]);
+        const digest = JSON.stringify([payload.profile, payload.emails, payload.events, payload.apiKeys, payload.isAdmin]);
         if (digest !== lastBootstrapDigestRef.current) {
           lastBootstrapDigestRef.current = digest;
           setProfile(payload.profile);
@@ -421,6 +458,9 @@ function WorkspaceApp() {
           setMuseEmails([]);
           setEvents(payload.events);
           setApiKeys(payload.apiKeys);
+          if (typeof payload.isAdmin === 'boolean') {
+            setIsAdmin(payload.isAdmin);
+          }
         }
         setRuntimeError(null);
       } catch (err) {
@@ -923,7 +963,8 @@ function WorkspaceApp() {
     return <SignInScreen isDark={isDark} onToggleDark={() => setIsDark((prev) => !prev)} />;
   }
 
-  const activeNavLabel = NAV_ITEMS.find((n) => n.id === activeTab)?.label || 'Overview';
+  const visibleNavItems = NAV_ITEMS.filter((item) => !item.adminOnly || isAdmin);
+  const activeNavLabel = visibleNavItems.find((n) => n.id === activeTab)?.label || 'Overview';
 
   const SidebarPreferences = (
     <div className="px-3.5 py-3.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
@@ -1070,7 +1111,7 @@ function WorkspaceApp() {
 
           <div className="flex-1 overflow-y-auto">
             <nav className="px-3 py-4 space-y-1" aria-label="Primary workspace navigation">
-              {NAV_ITEMS.map((item) => {
+              {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
                 const issueCount =
@@ -1161,7 +1202,7 @@ function WorkspaceApp() {
                 </div>
                 <div className="flex-1 overflow-y-auto">
                   <nav className="px-3 py-4 space-y-1">
-                    {NAV_ITEMS.map((item) => {
+                    {visibleNavItems.map((item) => {
                       const Icon = item.icon;
                       const active = activeTab === item.id;
                       return (
@@ -1595,6 +1636,12 @@ function WorkspaceApp() {
                       onNavigateCreate={() => handleNavigate('create')}
                     />
                   )}
+                  {activeTab === 'admin' && isAdmin && (
+                    <AdminAnalyticsView
+                      user={user}
+                      storageBackend={storageBackend || 'firestore'}
+                    />
+                  )}
                 </motion.div>
               </AnimatePresence>
             )}
@@ -1709,7 +1756,7 @@ function WorkspaceApp() {
           className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 dark:bg-[#0F1624]/95 backdrop-blur-md border-t border-slate-200/90 dark:border-slate-800/90 pb-[env(safe-area-inset-bottom)]"
         >
           <div className="grid grid-cols-5 h-15">
-            {NAV_ITEMS.filter((item) => item.id !== 'links').map((item) => {
+            {NAV_ITEMS.filter((item) => item.id !== 'links' && !item.adminOnly).map((item) => {
               const Icon = item.icon;
               const active = activeTab === item.id;
               const shortLabel =
@@ -1768,6 +1815,7 @@ function WorkspaceApp() {
           onClose={() => setCommandPaletteOpen(false)}
           emails={dashboardData.emails}
           isDark={isDark}
+          isAdmin={isAdmin}
           gmailConnected={Boolean(gmailToken)}
           onNavigate={handleNavigate}
           onSelectEmail={(id) => setSelectedEmailId(id)}
