@@ -9,24 +9,49 @@ export interface ServerInfoResponse {
   storageBackend: StorageBackend;
 }
 
-export async function fetchServerInfo(): Promise<ServerInfoResponse> {
+const LAST_BACKEND_STORAGE_KEY = 'beaconmail-storage-backend';
+
+function readRememberedBackend(): StorageBackend {
   try {
-    const res = await fetch('/api/server-info', { cache: 'no-store' });
-    if (res.ok) {
-      const data = (await res.json()) as { detectedBaseUrl?: string; storageBackend?: string };
-      return {
-        detectedBaseUrl:
-          data.detectedBaseUrl ||
-          (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'),
-        storageBackend: data.storageBackend === 'supabase' ? 'supabase' : 'firestore',
-      };
-    }
+    const saved = localStorage.getItem(LAST_BACKEND_STORAGE_KEY);
+    if (saved === 'supabase' || saved === 'firestore') return saved;
   } catch {
-    // Fallback to window origin
+    // Ignore storage errors
+  }
+  return 'firestore';
+}
+
+export async function fetchServerInfo(): Promise<ServerInfoResponse> {
+  const retryDelaysMs = [0, 350, 900];
+  for (const delay of retryDelaysMs) {
+    if (delay > 0) {
+      await new Promise((r) => setTimeout(r, delay));
+    }
+    try {
+      const res = await fetch(`/api/server-info?_t=${Date.now()}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { detectedBaseUrl?: string; storageBackend?: string };
+        const backend: StorageBackend =
+          data.storageBackend === 'supabase' ? 'supabase' : 'firestore';
+        try {
+          localStorage.setItem(LAST_BACKEND_STORAGE_KEY, backend);
+        } catch {
+          // Ignore storage errors
+        }
+        return {
+          detectedBaseUrl:
+            data.detectedBaseUrl ||
+            (typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000'),
+          storageBackend: backend,
+        };
+      }
+    } catch {
+      // Retry on transient cold-start or network errors
+    }
   }
   return {
     detectedBaseUrl: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000',
-    storageBackend: 'firestore',
+    storageBackend: readRememberedBackend(),
   };
 }
 
@@ -85,28 +110,56 @@ async function workspaceFetch<T>(
   path: string,
   options: { method?: string; body?: unknown } = {}
 ): Promise<T> {
-  const idToken = await user.getIdToken();
-  const headers: Record<string, string> = {
-    Authorization: `Bearer ${idToken}`,
-  };
-  if (options.body !== undefined) {
-    headers['Content-Type'] = 'application/json';
+  let forceRefreshToken = false;
+  let lastError: Error | null = null;
+
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const idToken = await user.getIdToken(forceRefreshToken);
+      const headers: Record<string, string> = {
+        Authorization: `Bearer ${idToken}`,
+      };
+      if (options.body !== undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
+      const res = await fetch(path, {
+        method: options.method || 'GET',
+        headers,
+        cache: 'no-store',
+        body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      });
+
+      // Automatically force-refresh the Firebase ID token once if the server returns 401
+      if (res.status === 401 && attempt === 0) {
+        forceRefreshToken = true;
+        continue;
+      }
+
+      // Retry transient serverless cold-start / upstream gateway errors once
+      if ((res.status === 502 || res.status === 503 || res.status === 504) && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        const msg =
+          typeof (data as { error?: unknown }).error === 'string'
+            ? (data as { error: string }).error
+            : `Request failed (${res.status})`;
+        throw new Error(msg);
+      }
+      return data as T;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('Network request failed.');
+      if (attempt === 0 && !forceRefreshToken) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      throw lastError;
+    }
   }
-  const res = await fetch(path, {
-    method: options.method || 'GET',
-    headers,
-    cache: 'no-store',
-    body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok) {
-    const msg =
-      typeof (data as { error?: unknown }).error === 'string'
-        ? (data as { error: string }).error
-        : `Request failed (${res.status})`;
-    throw new Error(msg);
-  }
-  return data as T;
+  throw lastError || new Error('Workspace request failed.');
 }
 
 export interface WorkspaceBootstrapPayload {
@@ -117,7 +170,10 @@ export interface WorkspaceBootstrapPayload {
 }
 
 export async function workspaceBootstrap(user: User): Promise<WorkspaceBootstrapPayload> {
-  return workspaceFetch<WorkspaceBootstrapPayload>(user, '/api/workspace/bootstrap');
+  return workspaceFetch<WorkspaceBootstrapPayload>(
+    user,
+    `/api/workspace/bootstrap?_t=${Date.now()}`
+  );
 }
 
 export async function workspaceSaveConfig(

@@ -179,42 +179,53 @@ async function verifyFirebaseUser(req: Request): Promise<VerifiedUser | null> {
     return cached.user;
   }
 
-  try {
-    const res = await fetch(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FB_CONFIG.apiKey)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      const res = await fetch(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FB_CONFIG.apiKey)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        }
+      );
+      if (res.status >= 500 && attempt === 0) {
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
       }
-    );
-    if (!res.ok) return null;
-    const data = (await res.json()) as {
-      users?: Array<{
-        localId?: string;
-        email?: string;
-        displayName?: string;
-        disabled?: boolean;
-      }>;
-    };
-    const account = data.users?.[0];
-    if (!account?.localId || account.disabled) return null;
+      if (!res.ok) return null;
+      const data = (await res.json()) as {
+        users?: Array<{
+          localId?: string;
+          email?: string;
+          displayName?: string;
+          disabled?: boolean;
+        }>;
+      };
+      const account = data.users?.[0];
+      if (!account?.localId || account.disabled) return null;
 
-    const verified: VerifiedUser = {
-      uid: account.localId,
-      email: typeof account.email === 'string' ? account.email : '',
-      displayName: typeof account.displayName === 'string' ? account.displayName : '',
-    };
+      const verified: VerifiedUser = {
+        uid: account.localId,
+        email: typeof account.email === 'string' ? account.email : '',
+        displayName: typeof account.displayName === 'string' ? account.displayName : '',
+      };
 
-    // Bounded short-lived cache (60s) to keep workspace polling fast
-    if (verifiedTokenCache.size > 500) {
-      verifiedTokenCache.clear();
+      // Bounded short-lived cache (60s) to keep workspace polling fast
+      if (verifiedTokenCache.size > 500) {
+        verifiedTokenCache.clear();
+      }
+      verifiedTokenCache.set(cacheKey, { user: verified, expiresAt: now + 60_000 });
+      return verified;
+    } catch {
+      if (attempt === 0) {
+        await new Promise((r) => setTimeout(r, 200));
+        continue;
+      }
+      return null;
     }
-    verifiedTokenCache.set(cacheKey, { user: verified, expiresAt: now + 60_000 });
-    return verified;
-  } catch {
-    return null;
   }
+  return null;
 }
 
 // =========================================================================
@@ -1084,44 +1095,78 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         profileRow = inserted;
       }
 
-      // Paginate tracked_emails and tracking_events in 1,000-row Supabase batches
-      // so workspaces with >1,000 messages never truncate at PostgREST's 1k row limit.
+      // Paginate tracked_emails and tracking_events dynamically using exact row counts
+      // and advancing by actual returned page size so PostgREST max_rows caps (500/1000) never truncate.
       const fetchAllEmails = async () => {
         const all: Array<Record<string, unknown>> = [];
+        const seenIds = new Set<string>();
         const BATCH = 1000;
         const MAX_ROWS = 20000;
-        for (let from = 0; from < MAX_ROWS; from += BATCH) {
-          const { data, error } = await supabase
+        let offset = 0;
+        let exactTotal: number | null = null;
+        while (offset < MAX_ROWS) {
+          const { data, error, count } = await supabase
             .from('tracked_emails')
-            .select('id, owner_uid, token, recipient, recipient_name, subject, campaign, notes, source, links, connector_key_hash, created_at')
+            .select(
+              'id, owner_uid, token, recipient, recipient_name, subject, campaign, notes, source, links, connector_key_hash, created_at',
+              offset === 0 ? { count: 'exact' } : undefined
+            )
             .eq('owner_uid', user.uid)
             .order('created_at', { ascending: false })
             .order('id', { ascending: false })
-            .range(from, from + BATCH - 1);
+            .range(offset, offset + BATCH - 1);
           if (error) return { data: null, error };
+          if (offset === 0 && typeof count === 'number' && Number.isFinite(count)) {
+            exactTotal = count;
+          }
           const rows = (data || []) as Array<Record<string, unknown>>;
-          all.push(...rows);
-          if (rows.length < BATCH) break;
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            const id = String(row.id ?? '');
+            if (!id || !seenIds.has(id)) {
+              if (id) seenIds.add(id);
+              all.push(row);
+            }
+          }
+          offset += rows.length;
+          if (exactTotal !== null ? offset >= exactTotal : rows.length < BATCH) break;
         }
         return { data: all, error: null };
       };
 
       const fetchAllEvents = async () => {
         const all: Array<Record<string, unknown>> = [];
+        const seenIds = new Set<string>();
         const BATCH = 1000;
         const MAX_ROWS = 50000;
-        for (let from = 0; from < MAX_ROWS; from += BATCH) {
-          const { data, error } = await supabase
+        let offset = 0;
+        let exactTotal: number | null = null;
+        while (offset < MAX_ROWS) {
+          const { data, error, count } = await supabase
             .from('tracking_events')
-            .select('id, owner_uid, email_id, token, type, client, device, is_proxy, is_self_preview, is_test, ip_hash, link_id, link_label, timestamp')
+            .select(
+              'id, owner_uid, email_id, token, type, client, device, is_proxy, is_self_preview, is_test, ip_hash, link_id, link_label, timestamp',
+              offset === 0 ? { count: 'exact' } : undefined
+            )
             .eq('owner_uid', user.uid)
             .order('timestamp', { ascending: false })
             .order('id', { ascending: false })
-            .range(from, from + BATCH - 1);
+            .range(offset, offset + BATCH - 1);
           if (error) return { data: null, error };
+          if (offset === 0 && typeof count === 'number' && Number.isFinite(count)) {
+            exactTotal = count;
+          }
           const rows = (data || []) as Array<Record<string, unknown>>;
-          all.push(...rows);
-          if (rows.length < BATCH) break;
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            const id = String(row.id ?? '');
+            if (!id || !seenIds.has(id)) {
+              if (id) seenIds.add(id);
+              all.push(row);
+            }
+          }
+          offset += rows.length;
+          if (exactTotal !== null ? offset >= exactTotal : rows.length < BATCH) break;
         }
         return { data: all, error: null };
       };
@@ -1198,7 +1243,10 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         revoked: Boolean(row.revoked),
       }));
 
-      res.set('Cache-Control', 'no-store');
+      res.set({
+        'Cache-Control': 'no-store, no-cache, must-revalidate, proxy-revalidate',
+        Pragma: 'no-cache',
+      });
       res.json({ profile, emails, events, apiKeys });
     } catch (err) {
       console.error('Workspace bootstrap error:', err);
@@ -1257,13 +1305,13 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
   });
 
   app.post('/api/workspace/trackers', async (req: Request, res: Response) => {
-    const supabase = getSupabaseAdmin();
+    const supabase = resolveSupabase();
     if (!supabase) {
       res.status(503).json({ error: 'Supabase storage is not configured.' });
       return;
     }
 
-    const user = await verifyFirebaseUser(req);
+    const user = await resolveFirebaseUser(req);
     if (!user) {
       res.status(401).json({ error: 'Authentication required.' });
       return;
@@ -1627,7 +1675,7 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
             const isSelfPreview = !isTest && withinGraceWindow;
             const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
 
-            const { error: insertErr } = await supabase.from('tracking_events').insert({
+            const eventPayload = {
               id: eventId,
               owner_uid: emailRow.owner_uid,
               email_id: emailRow.id,
@@ -1641,7 +1689,15 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
               ip_hash: hashClientIp(req),
               link_id: '',
               link_label: '',
-            });
+              timestamp: new Date().toISOString(),
+            };
+
+            let { error: insertErr } = await supabase.from('tracking_events').insert(eventPayload);
+            if (insertErr) {
+              await new Promise((r) => setTimeout(r, 150));
+              const retry = await supabase.from('tracking_events').insert(eventPayload);
+              insertErr = retry.error;
+            }
 
             if (insertErr) {
               logApiError({
@@ -1828,7 +1884,7 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
 
           if (!duplicateClick) {
             const eventId = `ev_${crypto.randomBytes(12).toString('hex')}`;
-            const { error: insertErr } = await supabase.from('tracking_events').insert({
+            const clickPayload = {
               id: eventId,
               owner_uid: linkRow.owner_uid,
               email_id: linkRow.email_id,
@@ -1842,7 +1898,14 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
               ip_hash: ipHash,
               link_id: linkIdStr,
               link_label: typeof linkRow.label === 'string' ? linkRow.label : '',
-            });
+              timestamp: new Date().toISOString(),
+            };
+            let { error: insertErr } = await supabase.from('tracking_events').insert(clickPayload);
+            if (insertErr) {
+              await new Promise((r) => setTimeout(r, 150));
+              const retry = await supabase.from('tracking_events').insert(clickPayload);
+              insertErr = retry.error;
+            }
             if (insertErr) {
               logApiError({
                 route: '/c/:linkToken',
@@ -2098,8 +2161,12 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       }
 
       const body = (req.body || {}) as Record<string, unknown>;
-      const recipient = sanitizeText(body?.recipient, 254);
-      const subject = sanitizeText(body?.subject, 240);
+      // Accept standard keys as well as common LLM/agent tool aliases so sends are never dropped
+      const recipient = sanitizeText(
+        body?.recipient ?? body?.to ?? body?.recipient_email ?? body?.email,
+        254
+      );
+      const subject = sanitizeText(body?.subject ?? body?.email_subject, 240);
       if (!recipient) {
         sendApiError(
           res,
@@ -2121,8 +2188,13 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
         return;
       }
 
-      const recipientName = sanitizeText(body?.recipientName, 120);
-      const campaign = sanitizeText(body?.campaign, 100) || 'Muse AI Outreach';
+      const recipientName = sanitizeText(
+        body?.recipientName ?? body?.recipient_name ?? body?.toName ?? body?.name,
+        120
+      );
+      const campaign =
+        sanitizeText(body?.campaign ?? body?.campaign_name ?? body?.sequence, 100) ||
+        'Muse AI Outreach';
       const notes = sanitizeText(body?.notes, 500);
 
       const trackingCfg = await resolveUserTrackingConfig(auth.ownerUid, req, supabase);
@@ -2191,7 +2263,7 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
       }
 
       if (supabase) {
-        const { error: insertEmailErr } = await supabase.from('tracked_emails').insert({
+        const trackerInsertRow = {
           id: emailId,
           owner_uid: auth.ownerUid,
           token: pixelToken,
@@ -2205,7 +2277,14 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
           connector_key_hash: auth.keyHash,
           ignore_initial_seconds: ignoreInitialSeconds,
           created_at: nowIso,
-        });
+        };
+
+        let { error: insertEmailErr } = await supabase.from('tracked_emails').insert(trackerInsertRow);
+        if (insertEmailErr) {
+          await new Promise((r) => setTimeout(r, 250));
+          const retry = await supabase.from('tracked_emails').insert(trackerInsertRow);
+          insertEmailErr = retry.error;
+        }
 
         if (insertEmailErr) {
           sendApiError(
@@ -2429,23 +2508,29 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
           created_at?: string | null;
         }
         const matchedEmails: EmailRow[] = [];
+        const seenEmailIds = new Set<string>();
         const EMAIL_BATCH = 1000;
         const MAX_EMAILS = 20000;
+        let emailOffset = 0;
+        let exactEmailCount: number | null = null;
 
-        for (let from = 0; from < MAX_EMAILS; from += EMAIL_BATCH) {
+        while (emailOffset < MAX_EMAILS) {
           let query = supabase
             .from('tracked_emails')
-            .select('id, recipient, recipient_name, subject, campaign, created_at')
+            .select(
+              'id, recipient, recipient_name, subject, campaign, created_at',
+              emailOffset === 0 ? { count: 'exact' } : undefined
+            )
             .eq('owner_uid', auth.ownerUid)
             .order('created_at', { ascending: false })
             .order('id', { ascending: false })
-            .range(from, from + EMAIL_BATCH - 1);
+            .range(emailOffset, emailOffset + EMAIL_BATCH - 1);
 
           if (campaignRaw) {
             query = query.ilike('campaign', escapeIlikeExact(campaignRaw));
           }
 
-          const { data: batch, error: emailsErr } = await query;
+          const { data: batch, error: emailsErr, count } = await query;
           if (emailsErr) {
             sendApiError(
               res,
@@ -2458,13 +2543,25 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
             return;
           }
 
+          if (emailOffset === 0 && typeof count === 'number' && Number.isFinite(count)) {
+            exactEmailCount = count;
+          }
           const rows = (batch || []) as EmailRow[];
-          matchedEmails.push(...rows);
-          if (rows.length < EMAIL_BATCH) break;
+          if (rows.length === 0) break;
+          for (const row of rows) {
+            if (!seenEmailIds.has(row.id)) {
+              seenEmailIds.add(row.id);
+              matchedEmails.push(row);
+            }
+          }
+          emailOffset += rows.length;
+          if (exactEmailCount !== null ? emailOffset >= exactEmailCount : rows.length < EMAIL_BATCH) break;
         }
 
-        // Fetch non-self-preview events for those matched emails (account-scoped)
+        // Fetch non-self-preview events in safe <=1,000-row pages (respecting PostgREST max_rows=1000)
+        // with deterministic newest-first ordering so >1,000 events never silently truncate.
         interface EventRow {
+          id?: string | null;
           email_id: string;
           type: string;
           is_proxy?: boolean | null;
@@ -2473,6 +2570,7 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
           timestamp?: string | null;
         }
         const matchedEvents: EventRow[] = [];
+        const seenEventIds = new Set<string>();
 
         if (matchedEmails.length > 0) {
           if (campaignRaw) {
@@ -2481,15 +2579,22 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
             const ID_CHUNK = 200;
             for (let i = 0; i < emailIds.length; i += ID_CHUNK) {
               const idChunk = emailIds.slice(i, i + ID_CHUNK);
-              const EVENT_BATCH = 2000;
-              for (let from = 0; from < 50000; from += EVENT_BATCH) {
-                const { data: evBatch, error: evErr } = await supabase
+              const EVENT_BATCH = 1000;
+              let evOffset = 0;
+              let exactEvCount: number | null = null;
+              while (evOffset < 50000) {
+                const { data: evBatch, error: evErr, count } = await supabase
                   .from('tracking_events')
-                  .select('email_id, type, is_proxy, ip_hash, link_id, timestamp')
+                  .select(
+                    'id, email_id, type, is_proxy, ip_hash, link_id, timestamp',
+                    evOffset === 0 ? { count: 'exact' } : undefined
+                  )
                   .eq('owner_uid', auth.ownerUid)
                   .eq('is_self_preview', false)
                   .in('email_id', idChunk)
-                  .range(from, from + EVENT_BATCH - 1);
+                  .order('timestamp', { ascending: false })
+                  .order('id', { ascending: false })
+                  .range(evOffset, evOffset + EVENT_BATCH - 1);
 
                 if (evErr) {
                   sendApiError(
@@ -2502,21 +2607,39 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
                   );
                   return;
                 }
+                if (evOffset === 0 && typeof count === 'number' && Number.isFinite(count)) {
+                  exactEvCount = count;
+                }
                 const evRows = (evBatch || []) as EventRow[];
-                matchedEvents.push(...evRows);
-                if (evRows.length < EVENT_BATCH) break;
+                if (evRows.length === 0) break;
+                for (const ev of evRows) {
+                  const evId = typeof ev.id === 'string' ? ev.id : '';
+                  if (!evId || !seenEventIds.has(evId)) {
+                    if (evId) seenEventIds.add(evId);
+                    matchedEvents.push(ev);
+                  }
+                }
+                evOffset += evRows.length;
+                if (exactEvCount !== null ? evOffset >= exactEvCount : evRows.length < EVENT_BATCH) break;
               }
             }
           } else {
-            // Unfiltered account-wide event fetch in 2000-row batches
-            const EVENT_BATCH = 2000;
-            for (let from = 0; from < 100000; from += EVENT_BATCH) {
-              const { data: evBatch, error: evErr } = await supabase
+            // Unfiltered account-wide event fetch in safe 1,000-row pages
+            const EVENT_BATCH = 1000;
+            let evOffset = 0;
+            let exactEvCount: number | null = null;
+            while (evOffset < 100000) {
+              const { data: evBatch, error: evErr, count } = await supabase
                 .from('tracking_events')
-                .select('email_id, type, is_proxy, ip_hash, link_id, timestamp')
+                .select(
+                  'id, email_id, type, is_proxy, ip_hash, link_id, timestamp',
+                  evOffset === 0 ? { count: 'exact' } : undefined
+                )
                 .eq('owner_uid', auth.ownerUid)
                 .eq('is_self_preview', false)
-                .range(from, from + EVENT_BATCH - 1);
+                .order('timestamp', { ascending: false })
+                .order('id', { ascending: false })
+                .range(evOffset, evOffset + EVENT_BATCH - 1);
 
               if (evErr) {
                 sendApiError(
@@ -2529,9 +2652,20 @@ export function createTrackingApp(deps: TrackingAppDeps = {}): Express {
                 );
                 return;
               }
+              if (evOffset === 0 && typeof count === 'number' && Number.isFinite(count)) {
+                exactEvCount = count;
+              }
               const evRows = (evBatch || []) as EventRow[];
-              matchedEvents.push(...evRows);
-              if (evRows.length < EVENT_BATCH) break;
+              if (evRows.length === 0) break;
+              for (const ev of evRows) {
+                const evId = typeof ev.id === 'string' ? ev.id : '';
+                if (!evId || !seenEventIds.has(evId)) {
+                  if (evId) seenEventIds.add(evId);
+                  matchedEvents.push(ev);
+                }
+              }
+              evOffset += evRows.length;
+              if (exactEvCount !== null ? evOffset >= exactEvCount : evRows.length < EVENT_BATCH) break;
             }
           }
         }

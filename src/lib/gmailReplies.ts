@@ -319,12 +319,37 @@ async function gmailFetch<T>(accessToken: string, path: string): Promise<T> {
   return (await res.json()) as T;
 }
 
+async function gmailListMessageIds(
+  accessToken: string,
+  query: string,
+  maxTotal: number
+): Promise<string[]> {
+  const ids: string[] = [];
+  let pageToken = '';
+  while (ids.length < maxTotal) {
+    const pageSize = Math.min(500, maxTotal - ids.length);
+    const pageParam = pageToken ? `&pageToken=${encodeURIComponent(pageToken)}` : '';
+    const res = await gmailFetch<{
+      messages?: Array<{ id: string; threadId?: string }>;
+      nextPageToken?: string;
+    }>(accessToken, `messages?maxResults=${pageSize}&q=${encodeURIComponent(query)}${pageParam}`);
+
+    const batch = res.messages || [];
+    for (const m of batch) {
+      if (m.id) ids.push(m.id);
+    }
+    if (!res.nextPageToken || batch.length === 0) break;
+    pageToken = res.nextPageToken;
+  }
+  return ids;
+}
+
 /**
  * Unified Gmail sync:
  * 1. Matches incoming recipient replies (-from:me)
- * 2. Verifies whether each tracked email actually appears in Gmail SENT
+ * 2. Verifies whether each tracked email actually appears in Gmail SENT (paginated beyond 90 messages)
  * 3. Detects bounces, 5.7.1 spam blocks, and Gmail sending-limit notices from mailer-daemon / postmaster
- * 4. Computes rolling 24h & 1h sending volume against Gmail daily limits
+ * 4. Computes exact rolling 24h & 1h sending volume (paginated beyond 500 messages) against Gmail daily limits
  */
 export async function syncGmailDeliveryAndReplies(
   accessToken: string,
@@ -339,33 +364,24 @@ export async function syncGmailDeliveryAndReplies(
   const after24hSec = nowSec - 24 * 60 * 60;
   const after1hSec = nowSec - 60 * 60;
 
-  // Run the 5 lightweight list queries in parallel using official Gmail search syntax
-  const [incomingList, sentRecentList, bounceList, sent24hList, sent1hList] = await Promise.all([
-    gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
-      accessToken,
-      `messages?maxResults=45&q=${encodeURIComponent('-from:me -from:mailer-daemon -from:postmaster newer_than:60d')}`
-    ),
-    gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
-      accessToken,
-      `messages?maxResults=90&q=${encodeURIComponent('in:sent newer_than:60d')}`
-    ),
-    gmailFetch<{ messages?: Array<{ id: string; threadId: string }> }>(
-      accessToken,
-      `messages?maxResults=40&q=${encodeURIComponent('(from:mailer-daemon OR from:postmaster OR subject:"Delivery Status Notification" OR subject:"Undeliverable") newer_than:60d')}`
-    ),
-    gmailFetch<{ messages?: Array<{ id: string }>; resultSizeEstimate?: number }>(
-      accessToken,
-      `messages?maxResults=500&q=${encodeURIComponent(`in:sent after:${after24hSec}`)}`
-    ),
-    gmailFetch<{ messages?: Array<{ id: string }> }>(
-      accessToken,
-      `messages?maxResults=200&q=${encodeURIComponent(`in:sent after:${after1hSec}`)}`
-    ),
-  ]);
+  const MAX_SENT_WINDOW = 600;
 
-  const incomingIds = (incomingList.messages || []).map((m) => m.id);
-  const sentIds = (sentRecentList.messages || []).map((m) => m.id);
-  const bounceIds = (bounceList.messages || []).map((m) => m.id);
+  // Run the 5 paginated list queries in parallel using official Gmail search syntax
+  const [incomingIds, sentIds, bounceIds, sent24hIds, sent1hIds] = await Promise.all([
+    gmailListMessageIds(
+      accessToken,
+      '-from:me -from:mailer-daemon -from:postmaster newer_than:60d',
+      100
+    ),
+    gmailListMessageIds(accessToken, 'in:sent newer_than:60d', MAX_SENT_WINDOW),
+    gmailListMessageIds(
+      accessToken,
+      '(from:mailer-daemon OR from:postmaster OR subject:"Delivery Status Notification" OR subject:"Undeliverable") newer_than:60d',
+      100
+    ),
+    gmailListMessageIds(accessToken, `in:sent after:${after24hSec}`, 2500),
+    gmailListMessageIds(accessToken, `in:sent after:${after1hSec}`, 500),
+  ]);
 
   // 1. Hydrate uncached incoming replies metadata (gentle concurrency of 6 to avoid Gmail 429s)
   const uncachedIncoming = incomingIds.filter((id) => !incomingMetaCache.has(id));
@@ -410,8 +426,9 @@ export async function syncGmailDeliveryAndReplies(
     );
   }
 
-  // 2. Hydrate uncached Sent messages metadata (To + Subject + Date)
-  const uncachedSent = sentIds.filter((id) => !sentMetaCache.has(id));
+  // 2. Hydrate uncached Sent messages metadata (To + Cc + Bcc + Subject + Date)
+  // Hydrate up to 180 newest uncached messages per poll so high-volume accounts warm up smoothly without Gmail 429s
+  const uncachedSent = sentIds.filter((id) => !sentMetaCache.has(id)).slice(0, 180);
   for (let i = 0; i < uncachedSent.length; i += 6) {
     const batch = uncachedSent.slice(i, i + 6);
     await Promise.all(
@@ -424,14 +441,16 @@ export async function syncGmailDeliveryAndReplies(
             payload?: { headers?: Array<{ name: string; value: string }> };
           }>(
             accessToken,
-            `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Subject&metadataHeaders=Date`
+            `messages/${encodeURIComponent(id)}?format=metadata&metadataHeaders=To&metadataHeaders=Cc&metadataHeaders=Bcc&metadataHeaders=Subject&metadataHeaders=Date`
           );
 
           const headers = msg.payload?.headers || [];
           const getHeader = (n: string) =>
             headers.find((h) => h.name.toLowerCase() === n.toLowerCase())?.value || '';
 
-          const toEmails = extractAllEmails(`${getHeader('To')} ${getHeader('Cc')}`);
+          const toEmails = extractAllEmails(
+            `${getHeader('To')} ${getHeader('Cc')} ${getHeader('Bcc')}`
+          );
           const subject = getHeader('Subject') || '';
           const internalMs = Number(msg.internalDate) || Date.parse(getHeader('Date')) || Date.now();
 
@@ -629,6 +648,19 @@ export async function syncGmailDeliveryAndReplies(
     }
   }
 
+  // Track the oldest hydrated Sent timestamp so we NEVER falsely mark older emails as "not_sent"
+  let oldestHydratedSentMs = Number.POSITIVE_INFINITY;
+  let hydratedSentCount = 0;
+  for (const id of sentIds) {
+    const s = sentMetaCache.get(id);
+    if (!s) continue;
+    hydratedSentCount += 1;
+    if (s.timestampMs < oldestHydratedSentMs) {
+      oldestHydratedSentMs = s.timestampMs;
+    }
+  }
+  const sentHistoryTruncated = sentIds.length >= MAX_SENT_WINDOW || hydratedSentCount < sentIds.length;
+
   // Assemble per-email Delivery Status (sent / not_sent / bounced / rate_limited)
   const deliveryByEmailId: Record<string, EmailDeliveryRecord> = {};
   for (const em of trackedEmails) {
@@ -636,10 +668,9 @@ export async function syncGmailDeliveryAndReplies(
     const createdMs = Date.parse(em.createdAt) || 0;
     const emNormSubj = normalizeSubject(em.subject);
 
-    // Find matching sent message in Gmail SENT
+    // Find matching sent message in Gmail SENT (-30m to +7d to support batch trackers sent later)
     const sentCandidates = (sentByRecipient.get(recipientEmail) || []).filter((s) => {
-      // Sent message should be within -15m to +48h of tracker creation
-      return s.timestampMs >= createdMs - 15 * 60 * 1000 && s.timestampMs <= createdMs + 48 * 60 * 60 * 1000;
+      return s.timestampMs >= createdMs - 30 * 60 * 1000 && s.timestampMs <= createdMs + 7 * 24 * 60 * 60 * 1000;
     });
 
     const sentSubjectMatched = sentCandidates.filter((s) => {
@@ -653,6 +684,11 @@ export async function syncGmailDeliveryAndReplies(
 
     const bounce = bounceByEmailId.get(em.id) || null;
     const hasReplies = (repliesByEmailId[em.id] || []).length > 0;
+
+    // Only flag "not_sent" if we actually inspected Gmail Sent messages covering this email's timestamp
+    const coveredBySentWindow =
+      !sentHistoryTruncated ||
+      (Number.isFinite(oldestHydratedSentMs) && createdMs >= oldestHydratedSentMs);
 
     if (bounce) {
       deliveryByEmailId[em.id] = {
@@ -668,8 +704,12 @@ export async function syncGmailDeliveryAndReplies(
         gmailMessageId: matchedSent?.id || null,
         bounce: null,
       };
-    } else if (nowMs - createdMs > 2 * 60 * 1000 && nowMs - createdMs < 60 * 24 * 60 * 60 * 1000) {
-      // Older than 2 minutes and not in Gmail Sent → likely unsent / failed before send / still in Drafts
+    } else if (
+      coveredBySentWindow &&
+      nowMs - createdMs > 3 * 60 * 1000 &&
+      nowMs - createdMs < 60 * 24 * 60 * 60 * 1000
+    ) {
+      // Older than 3 minutes, inside inspected Gmail Sent window, and not in Gmail Sent
       deliveryByEmailId[em.id] = {
         status: 'not_sent',
         sentAt: null,
@@ -686,8 +726,8 @@ export async function syncGmailDeliveryAndReplies(
     }
   }
 
-  const sentLast24h = (sent24hList.messages || []).length;
-  const sentLast1h = (sent1hList.messages || []).length;
+  const sentLast24h = sent24hIds.length;
+  const sentLast1h = sent1hIds.length;
   const limitWarningActive = Boolean(recentLimitBounce) || sentLast24h >= Math.round(dailyLimit * 0.75);
 
   return {

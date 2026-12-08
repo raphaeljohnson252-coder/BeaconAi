@@ -230,6 +230,8 @@ function WorkspaceApp() {
   const muteUntilRef = useRef<number>(0);
   const toastTimerRef = useRef<number | null>(null);
   const lastBootstrapDigestRef = useRef<string>('');
+  const bootstrapSeqRef = useRef<number>(0);
+  const bootstrapInFlightRef = useRef<boolean>(false);
   const activeUidRef = useRef<string | null>(null);
 
   // Global keyboard shortcuts: Cmd/Ctrl+K for Command Palette, Escape to close overlays
@@ -398,28 +400,42 @@ function WorkspaceApp() {
     }
   }, []);
 
-  const refreshSupabaseWorkspace = useCallback(async (targetUser: User, silent = false) => {
-    try {
-      const payload = await workspaceBootstrap(targetUser);
-      // Skip React state updates when the polled payload is byte-identical
-      const digest = JSON.stringify([payload.profile, payload.emails, payload.events, payload.apiKeys]);
-      if (digest !== lastBootstrapDigestRef.current) {
-        lastBootstrapDigestRef.current = digest;
-        setProfile(payload.profile);
-        setUserEmails(payload.emails);
-        setMuseEmails([]);
-        setEvents(payload.events);
-        setApiKeys(payload.apiKeys);
+  const refreshSupabaseWorkspace = useCallback(
+    async (targetUser: User, silent = false, force = false) => {
+      // Prevent overlapping silent background polls from racing or piling up on large workspaces
+      if (silent && !force && bootstrapInFlightRef.current) {
+        return;
       }
-      setRuntimeError(null);
-    } catch (err) {
-      if (!silent) {
-        setRuntimeError(err instanceof Error ? err.message : 'Unable to load workspace from Supabase.');
+      const seq = ++bootstrapSeqRef.current;
+      bootstrapInFlightRef.current = true;
+      try {
+        const payload = await workspaceBootstrap(targetUser);
+        // Ignore stale out-of-order responses that resolved after a newer request
+        if (seq !== bootstrapSeqRef.current) return;
+        // Skip React state updates when the polled payload is byte-identical
+        const digest = JSON.stringify([payload.profile, payload.emails, payload.events, payload.apiKeys]);
+        if (digest !== lastBootstrapDigestRef.current) {
+          lastBootstrapDigestRef.current = digest;
+          setProfile(payload.profile);
+          setUserEmails(payload.emails);
+          setMuseEmails([]);
+          setEvents(payload.events);
+          setApiKeys(payload.apiKeys);
+        }
+        setRuntimeError(null);
+      } catch (err) {
+        if (!silent && seq === bootstrapSeqRef.current) {
+          setRuntimeError(err instanceof Error ? err.message : 'Unable to load workspace from Supabase.');
+        }
+      } finally {
+        if (seq === bootstrapSeqRef.current) {
+          bootstrapInFlightRef.current = false;
+          setLoadingData(false);
+        }
       }
-    } finally {
-      setLoadingData(false);
-    }
-  }, []);
+    },
+    []
+  );
 
   // Load & live-sync user workspace (Supabase PostgreSQL when configured, otherwise Firestore)
   useEffect(() => {
@@ -429,24 +445,29 @@ function WorkspaceApp() {
     setRuntimeError(null);
     seenEventIdsRef.current = null;
     lastBootstrapDigestRef.current = '';
+    bootstrapInFlightRef.current = false;
 
     if (storageBackend === 'supabase') {
-      void refreshSupabaseWorkspace(user, false);
+      void refreshSupabaseWorkspace(user, false, true);
       const pollTimer = window.setInterval(() => {
         if (active && document.visibilityState !== 'hidden') {
           void refreshSupabaseWorkspace(user, true);
         }
       }, 5000);
-      const onVisibilityChange = () => {
+      const onImmediateSync = () => {
         if (active && document.visibilityState === 'visible') {
-          void refreshSupabaseWorkspace(user, true);
+          void refreshSupabaseWorkspace(user, true, true);
         }
       };
-      document.addEventListener('visibilitychange', onVisibilityChange);
+      document.addEventListener('visibilitychange', onImmediateSync);
+      window.addEventListener('focus', onImmediateSync);
+      window.addEventListener('online', onImmediateSync);
       return () => {
         active = false;
         window.clearInterval(pollTimer);
-        document.removeEventListener('visibilitychange', onVisibilityChange);
+        document.removeEventListener('visibilitychange', onImmediateSync);
+        window.removeEventListener('focus', onImmediateSync);
+        window.removeEventListener('online', onImmediateSync);
         if (toastTimerRef.current !== null) {
           window.clearTimeout(toastTimerRef.current);
         }
@@ -1483,7 +1504,9 @@ function WorkspaceApp() {
                             ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
                             connectorKeyHash: primaryActiveKeyHash,
                           });
-                          await refreshSupabaseWorkspace(user, true);
+                          setUserEmails((prev) => [docRow, ...prev.filter((e) => e.id !== docRow.id)]);
+                          lastBootstrapDigestRef.current = '';
+                          await refreshSupabaseWorkspace(user, true, true);
                           return computeSingleEmail(
                             {
                               id: docRow.id,
@@ -1510,7 +1533,12 @@ function WorkspaceApp() {
                             ignoreInitialSeconds: appConfig.ignoreInitialSeconds,
                             connectorKeyHash: primaryActiveKeyHash,
                           });
-                          await refreshSupabaseWorkspace(user, true);
+                          if (rows.length > 0) {
+                            const newIds = new Set(rows.map((r) => r.id));
+                            setUserEmails((prev) => [...rows, ...prev.filter((e) => !newIds.has(e.id))]);
+                            lastBootstrapDigestRef.current = '';
+                          }
+                          await refreshSupabaseWorkspace(user, true, true);
                           return rows.map((docRow) =>
                             computeSingleEmail(
                               {

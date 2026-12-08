@@ -29,6 +29,7 @@ class InMemorySupabase {
     tracking_events: [],
   };
   failNextOnTable: Record<string, string | null> = {};
+  maxRowsPerResponse = 1000;
 
   from(table: string) {
     const self = this;
@@ -103,9 +104,11 @@ class InMemorySupabase {
       }
       const totalCount = matched.length;
       if (rangeSpec) {
-        matched = matched.slice(rangeSpec.from, rangeSpec.to + 1);
+        matched = matched.slice(rangeSpec.from, rangeSpec.to + 1).slice(0, self.maxRowsPerResponse);
       } else if (limitCount !== null) {
-        matched = matched.slice(0, limitCount);
+        matched = matched.slice(0, Math.min(limitCount, self.maxRowsPerResponse));
+      } else {
+        matched = matched.slice(0, self.maxRowsPerResponse);
       }
       return { data: headOnly ? null : matched, error: null, count: totalCount };
     };
@@ -714,7 +717,107 @@ async function runTests(): Promise<void> {
     assert.equal(wave400Stats.pagination.total, 400);
     assert.equal(wave400Stats.pagination.hasMore, true);
 
-    console.log('ALL 9 AUDIT, REGRESSION & 400-TRACKER ACCEPTANCE TESTS PASSED (100% GREEN)');
+    // -----------------------------------------------------------------------
+    // TEST 10: Permanent Counting Reliability (>1,000-Event Cap, Retries, Field Aliases)
+    // -----------------------------------------------------------------------
+    const heavyKey = 'bm_live_key_heavy_6666666666666666666';
+    db.tables.connector_keys.push({
+      key_hash: sha256Hex(heavyKey),
+      owner_uid: 'user_heavy',
+      revoked: false,
+      last_used_at: null,
+    });
+
+    // Seed 1,350 open events across user_heavy's 1,250 emails
+    for (let i = 0; i < 1350; i++) {
+      const emailIdx = i % 1250;
+      db.tables.tracking_events.push({
+        id: `ev_heavy_${String(i).padStart(4, '0')}`,
+        email_id: `em_heavy_${String(emailIdx).padStart(4, '0')}`,
+        owner_uid: 'user_heavy',
+        type: 'open',
+        timestamp: new Date(baseTime + 3600_000 + i * 1000).toISOString(),
+        ip_hash: `ip_${i % 50}`,
+        user_agent: 'Mozilla/5.0 Chrome/131.0.0.0',
+        device: 'Desktop',
+        client: 'Chrome',
+        is_proxy: false,
+        is_self_preview: false,
+        is_test: false,
+      });
+    }
+
+    // Simulate even a strict 500-row PostgREST max_rows server cap
+    db.maxRowsPerResponse = 500;
+    try {
+      const heavyBootRes = await fetch(`${base}/api/workspace/bootstrap`, {
+        headers: { Authorization: 'Bearer fb_token_heavy' },
+      });
+      assert.ok((heavyBootRes.headers.get('cache-control') || '').includes('no-store'));
+      const heavyBoot = (await heavyBootRes.json()) as {
+        emails: Array<{ id: string }>;
+        events: Array<{ id: string }>;
+      };
+      assert.equal(heavyBoot.emails.length, 1250, 'Bootstrap must paginate past 500/1000 PostgREST cap for emails');
+      assert.equal(heavyBoot.events.length, 1350, 'Bootstrap must paginate past 500/1000 PostgREST cap for tracking_events');
+
+      const heavyStats = (await (
+        await fetch(`${base}/api/connect/stats?limit=10&offset=0`, {
+          headers: { Authorization: `Bearer ${heavyKey}` },
+        })
+      ).json()) as { summary: Record<string, number> };
+      assert.equal(heavyStats.summary.totalTracked, 1250, '/api/connect/stats must count all 1,250 tracked emails');
+      assert.equal(heavyStats.summary.totalViews, 1350, '/api/connect/stats must paginate past PostgREST cap for >1,000 events');
+      assert.equal(heavyStats.summary.openedEmails, 1250, 'Every opened email across >1,000 events must be counted');
+    } finally {
+      db.maxRowsPerResponse = 1000;
+    }
+
+    // Transient 1st-attempt DB insert error on create-tracker must auto-retry and succeed + accept field aliases
+    db.failNextOnTable.tracked_emails = 'transient supabase socket reset';
+    const aliasRetryRes = await fetch(`${base}/api/connect/create-tracker`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key2}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        to: 'alias-retry@example.com',
+        recipient_name: 'Alias Recipient',
+        email_subject: 'Alias & Retry Check',
+        campaign_name: 'reliability-test',
+      }),
+    });
+    assert.equal(aliasRetryRes.status, 201, 'create-tracker must recover from transient 1st-attempt DB failure and accept aliases');
+    const aliasTracker = (await aliasRetryRes.json()) as {
+      id: string;
+      recipient: string;
+      subject: string;
+      campaign: string;
+      pixelUrl: string;
+    };
+    assert.equal(aliasTracker.recipient, 'alias-retry@example.com');
+    assert.equal(aliasTracker.subject, 'Alias & Retry Check');
+    assert.equal(aliasTracker.campaign, 'reliability-test');
+    const persistedAliasRow = db.tables.tracked_emails.find((r) => r.id === aliasTracker.id);
+    assert.equal(persistedAliasRow?.recipient_name, 'Alias Recipient');
+
+    // Transient 1st-attempt DB insert error on pixel open must auto-retry and persist the open
+    db.failNextOnTable.tracking_events = 'transient connection reset';
+    const retryOpenRes = await fetch(aliasTracker.pixelUrl, {
+      headers: { 'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Chrome/131.0.0.0 Safari/537.36' },
+    });
+    assert.equal(retryOpenRes.status, 200);
+    const reliabilityStats = (await (
+      await fetch(`${base}/api/connect/stats?campaign=reliability-test`, {
+        headers: { Authorization: `Bearer ${key2}` },
+      })
+    ).json()) as {
+      summary: Record<string, number>;
+      emails: Array<{ recipientName: string }>;
+    };
+    assert.equal(reliabilityStats.summary.totalTracked, 1, 'Retried tracker must appear in stats');
+    assert.equal(reliabilityStats.summary.totalViews, 1, 'Retried open event must persist and count in stats');
+    assert.equal(reliabilityStats.emails[0]?.recipientName, 'Alias Recipient');
+
+    console.log('ALL 10 AUDIT, REGRESSION & RELIABILITY TESTS PASSED (100% GREEN)');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }
