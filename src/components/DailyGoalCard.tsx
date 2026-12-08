@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useId, useMemo, useState } from 'react';
 import { motion } from 'motion/react';
 import {
   AlertTriangle,
@@ -52,6 +52,7 @@ export function DailyGoalCard({
   onConnectGmail,
   onSyncReplies,
 }: DailyGoalCardProps) {
+  const uid = useId().replace(/:/g, '');
   const [dailyGoal, setDailyGoal] = useState<number>(() => loadStoredGoal());
   const [editing, setEditing] = useState(false);
   const [draftGoal, setDraftGoal] = useState<string>(() => String(loadStoredGoal()));
@@ -96,6 +97,8 @@ export function DailyGoalCard({
   const gmailUsageRatio = Math.min(1, gmailSent24h / Math.max(1, gmailDailyLimit));
   const gmailUsagePct = Math.round((gmailSent24h / Math.max(1, gmailDailyLimit)) * 100);
   const remainingBeforeGmailCap = Math.max(0, gmailDailyLimit - gmailSent24h);
+  const gmailCapWarning = Boolean(gmailQuota?.recentLimitBounce) || gmailUsagePct >= 95;
+  const gmailCapNear = !gmailCapWarning && gmailUsagePct >= 75;
 
   const goalVsLimitRatio = Math.min(1, dailyGoal / Math.max(1, gmailDailyLimit));
   const goalVsLimitPct = Math.round((dailyGoal / Math.max(1, gmailDailyLimit)) * 100);
@@ -125,41 +128,87 @@ export function DailyGoalCard({
     setEditing(false);
   }
 
-  // SVG Ring geometry (148x148 canvas, centered at 74,74)
-  const size = 148;
+  // Liquid Orb + Concentric Ring SVG geometry (168x168 canvas, centered at 84,84)
+  const size = 168;
   const cx = size / 2;
   const cy = size / 2;
 
-  const outerRadius = 59;
+  const outerRadius = 70;
   const outerCirc = 2 * Math.PI * outerRadius;
   const outerDashOffset = outerCirc * (1 - goalRatio);
 
-  const innerRadius = 43;
+  const innerRadius = 56;
   const innerCirc = 2 * Math.PI * innerRadius;
   const innerDashOffset = innerCirc * (1 - gmailUsageRatio);
 
-  // Compute radial tick position on inner ring showing where the Daily Goal sits vs Gmail limit
+  // Inner glass orb radius & liquid wave surface position
+  // Keep fill visually framed between 14% and 84% so the live running waves stay visible even at 100%+
+  const orbRadius = 46;
+  const orbTop = cy - orbRadius;
+  const orbBottom = cy + orbRadius;
+  const visualLiquidFill = todayTrackedSent === 0 ? 0.1 : 0.16 + goalRatio * 0.68;
+  const liquidSurfaceY = Math.round(orbBottom - (orbBottom - orbTop) * visualLiquidFill);
+
+  // Radial marker on inner Gmail ring showing where the Daily Goal sits against the Gmail cap
   const goalAngleRad = -Math.PI / 2 + goalVsLimitRatio * 2 * Math.PI;
   const tickInnerX = cx + (innerRadius - 5) * Math.cos(goalAngleRad);
   const tickInnerY = cy + (innerRadius - 5) * Math.sin(goalAngleRad);
   const tickOuterX = cx + (innerRadius + 5) * Math.cos(goalAngleRad);
   const tickOuterY = cy + (innerRadius + 5) * Math.sin(goalAngleRad);
 
-  const outerStrokeClass =
-    gmailQuota?.recentLimitBounce || gmailUsagePct >= 95
-      ? 'stroke-red-600 dark:stroke-red-400'
-      : goalReached
-        ? 'stroke-emerald-600 dark:stroke-emerald-400'
-        : gmailUsagePct >= 80
-          ? 'stroke-amber-500 dark:stroke-amber-400'
-          : 'stroke-blue-600 dark:stroke-sky-400';
+  // Palette for Daily Goal Liquid (Emerald-Teal once 250 goal is met, Electric Ocean Blue while filling)
+  const goalColors = goalReached
+    ? {
+        top: '#6EE7B7',
+        mid: '#10B981',
+        deep: '#047857',
+        backTop: '#A7F3D0',
+        backBottom: '#059669',
+        meniscus: '#D1FAE5',
+        bubble: '#A7F3D0',
+        glow: '#10B981',
+      }
+    : {
+        top: '#38BDF8',
+        mid: '#2563EB',
+        deep: '#1E3A8A',
+        backTop: '#7DD3FC',
+        backBottom: '#1D4ED8',
+        meniscus: '#BAE6FD',
+        bubble: '#BAE6FD',
+        glow: '#38BDF8',
+      };
 
-  const innerStrokeClass =
-    gmailQuota?.recentLimitBounce || gmailUsagePct >= 90
-      ? 'stroke-red-500 dark:stroke-red-400'
-      : gmailUsagePct >= 75
-        ? 'stroke-amber-500 dark:stroke-amber-400'
-        : 'stroke-slate-400 dark:stroke-slate-500';
+  // Palette for Gmail 24h Limit Liquid (Crimson >= 95%, Amber 75-94%, Ocean Blue < 75%)
+  const limitColors = gmailCapWarning
+    ? {
+        start: '#FB7185',
+        mid: '#EF4444',
+        end: '#B91C1C',
+        crest: '#FECDD3',
+        glow: '#EF4444',
+      }
+    : gmailCapNear
+      ? {
+          start: '#FCD34D',
+          mid: '#F59E0B',
+          end: '#B45309',
+          crest: '#FEF3C7',
+          glow: '#F59E0B',
+        }
+      : {
+          start: '#38BDF8',
+          mid: '#2563EB',
+          end: '#1D4ED8',
+          crest: '#BAE6FD',
+          glow: '#38BDF8',
+        };
+
+  // Horizontal liquid conduit fill width in viewBox 0 0 1000 22
+  const barFillWidth = Math.max(
+    gmailUsageRatio * 1000,
+    gmailSent24h > 0 ? 18 : 0
+  );
 
   return (
     <motion.section
@@ -173,7 +222,7 @@ export function DailyGoalCard({
       <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
-            <Target className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" />
+            <Target className="w-4 h-4 text-blue-700 dark:text-sky-400 shrink-0" />
             <h2 className="text-sm font-semibold text-slate-900 dark:text-white">
               Daily sending goal
             </h2>
@@ -290,9 +339,9 @@ export function DailyGoalCard({
         </div>
       )}
 
-      {/* Main Content: Left Circular Progress Ring + Right Breakdown & Limit Scale */}
+      {/* Main Content: Left Liquid Progress Orb + Right Structured Metrics & Flowing Conduit */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
-        {/* Left: Dual Concentric Circular Progress Ring */}
+        {/* Left: Liquid Glass Orb with Concentric Progress Rings */}
         <div className="lg:col-span-4 p-5 sm:p-6 flex flex-col items-center justify-center">
           <div className="relative flex items-center justify-center">
             <svg
@@ -301,41 +350,109 @@ export function DailyGoalCard({
               viewBox={`0 0 ${size} ${size}`}
               role="img"
               aria-label={`Daily goal completion ${goalCompletionPct} percent, ${todayTrackedSent} of ${dailyGoal} emails sent today. Gmail 24-hour usage ${gmailUsagePct} percent of ${gmailDailyLimit} limit.`}
-              className="overflow-visible"
+              className="overflow-visible select-none"
             >
-              {/* Outer Goal Track */}
+              <defs>
+                {/* Spherical glass chamber clip */}
+                <clipPath id={`goal-orb-clip-${uid}`}>
+                  <circle cx={cx} cy={cy} r={orbRadius} />
+                </clipPath>
+
+                {/* Primary goal liquid vertical gradient */}
+                <linearGradient id={`goal-liq-front-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stopColor={goalColors.top} stopOpacity="0.92" />
+                  <stop offset="48%" stopColor={goalColors.mid} stopOpacity="0.94" />
+                  <stop offset="100%" stopColor={goalColors.deep} stopOpacity="0.98" />
+                </linearGradient>
+
+                {/* Back harmonic liquid wave gradient */}
+                <linearGradient id={`goal-liq-back-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
+                  <stop offset="0%" stopColor={goalColors.backTop} stopOpacity="0.52" />
+                  <stop offset="100%" stopColor={goalColors.backBottom} stopOpacity="0.55" />
+                </linearGradient>
+
+                {/* Outer goal ring luminous gradient */}
+                <linearGradient id={`goal-ring-grad-${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor={goalColors.top} />
+                  <stop offset="55%" stopColor={goalColors.mid} />
+                  <stop offset="100%" stopColor={goalColors.deep} />
+                </linearGradient>
+
+                {/* Inner Gmail limit ring gradient */}
+                <linearGradient id={`limit-ring-grad-${uid}`} x1="0%" y1="0%" x2="100%" y2="100%">
+                  <stop offset="0%" stopColor={limitColors.start} />
+                  <stop offset="60%" stopColor={limitColors.mid} />
+                  <stop offset="100%" stopColor={limitColors.end} />
+                </linearGradient>
+
+                {/* Glass lens reflection sheen */}
+                <linearGradient id={`orb-glass-shine-${uid}`} x1="15%" y1="5%" x2="85%" y2="95%">
+                  <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0.48" />
+                  <stop offset="35%" stopColor="#FFFFFF" stopOpacity="0.06" />
+                  <stop offset="100%" stopColor={goalColors.top} stopOpacity="0.16" />
+                </linearGradient>
+
+                {/* Center legibility backdrop so white percentage always stays crisp over waves */}
+                <radialGradient id={`orb-text-scrim-${uid}`} cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor="#070B14" stopOpacity="0.52" />
+                  <stop offset="65%" stopColor="#070B14" stopOpacity="0.22" />
+                  <stop offset="100%" stopColor="#070B14" stopOpacity="0" />
+                </radialGradient>
+
+                {/* Ambient halo behind orb */}
+                <radialGradient id={`orb-ambient-glow-${uid}`} cx="50%" cy="50%" r="50%">
+                  <stop offset="0%" stopColor={goalColors.glow} stopOpacity="0.2" />
+                  <stop offset="70%" stopColor={goalColors.glow} stopOpacity="0.04" />
+                  <stop offset="100%" stopColor={goalColors.glow} stopOpacity="0" />
+                </radialGradient>
+
+                {/* Subtle luminous glow for meniscus & ring */}
+                <filter id={`goal-liq-glow-${uid}`} x="-25%" y="-25%" width="150%" height="150%">
+                  <feGaussianBlur stdDeviation="2.2" result="blur" />
+                  <feMerge>
+                    <feMergeNode in="blur" />
+                    <feMergeNode in="SourceGraphic" />
+                  </feMerge>
+                </filter>
+              </defs>
+
+              {/* Soft ambient pool behind orb */}
+              <circle cx={cx} cy={cy} r={80} fill={`url(#orb-ambient-glow-${uid})`} />
+
+              {/* Outer Goal Ring Track */}
               <circle
                 cx={cx}
                 cy={cy}
                 r={outerRadius}
                 fill="none"
-                strokeWidth={11}
-                className="stroke-slate-100 dark:stroke-slate-800"
+                strokeWidth={9.5}
+                className="stroke-slate-200/80 dark:stroke-slate-800/90"
               />
-              {/* Outer Goal Progress Arc */}
+              {/* Outer Goal Luminous Progress Arc */}
               <motion.circle
                 cx={cx}
                 cy={cy}
                 r={outerRadius}
                 fill="none"
-                strokeWidth={11}
+                stroke={`url(#goal-ring-grad-${uid})`}
+                strokeWidth={9.5}
                 strokeLinecap="round"
                 strokeDasharray={outerCirc}
                 initial={{ strokeDashoffset: outerCirc }}
                 animate={{ strokeDashoffset: outerDashOffset }}
-                transition={{ duration: 0.65, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ duration: 0.72, ease: [0.16, 1, 0.3, 1] }}
                 transform={`rotate(-90 ${cx} ${cy})`}
-                className={outerStrokeClass}
+                filter={`url(#goal-liq-glow-${uid})`}
               />
 
-              {/* Inner Gmail Daily Limit Track */}
+              {/* Inner Gmail Daily Limit Ring Track */}
               <circle
                 cx={cx}
                 cy={cy}
                 r={innerRadius}
                 fill="none"
-                strokeWidth={5.5}
-                className="stroke-slate-100 dark:stroke-slate-800/90"
+                strokeWidth={4.5}
+                className="stroke-slate-200/75 dark:stroke-slate-800/80"
               />
               {/* Inner Gmail 24h Usage Arc */}
               <motion.circle
@@ -343,24 +460,24 @@ export function DailyGoalCard({
                 cy={cy}
                 r={innerRadius}
                 fill="none"
-                strokeWidth={5.5}
+                stroke={`url(#limit-ring-grad-${uid})`}
+                strokeWidth={4.5}
                 strokeLinecap="round"
                 strokeDasharray={innerCirc}
                 initial={{ strokeDashoffset: innerCirc }}
                 animate={{ strokeDashoffset: innerDashOffset }}
-                transition={{ duration: 0.75, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ duration: 0.82, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
                 transform={`rotate(-90 ${cx} ${cy})`}
-                className={innerStrokeClass}
               />
 
-              {/* Radial Marker on Inner Ring showing Daily Goal vs. Gmail Daily Limit */}
+              {/* Radial Goal Target Tick on Gmail Limit Ring */}
               {!goalExceedsLimit && (
                 <line
                   x1={tickInnerX}
                   y1={tickInnerY}
                   x2={tickOuterX}
                   y2={tickOuterY}
-                  strokeWidth={2}
+                  strokeWidth={2.2}
                   strokeLinecap="round"
                   className="stroke-slate-900 dark:stroke-white"
                 >
@@ -369,18 +486,102 @@ export function DailyGoalCard({
                   </title>
                 </line>
               )}
+
+              {/* Glass Orb Chamber Base */}
+              <circle
+                cx={cx}
+                cy={cy}
+                r={orbRadius}
+                className="fill-slate-100/90 dark:fill-slate-950/90"
+              />
+
+              {/* Animated Running Liquid Inside the Spherical Glass Chamber */}
+              <g clipPath={`url(#goal-orb-clip-${uid})`}>
+                <motion.g
+                  initial={false}
+                  animate={{ y: liquidSurfaceY }}
+                  transition={{ type: 'spring', stiffness: 62, damping: 16 }}
+                >
+                  {/* Back harmonic wave (slower, reverse flow) */}
+                  <g className="vessel-wave-back">
+                    <path
+                      d="M -140 2 Q -105 -5 -70 2 T 0 2 T 70 2 T 140 2 T 210 2 T 280 2 L 280 120 L -140 120 Z"
+                      fill={`url(#goal-liq-back-${uid})`}
+                    />
+                  </g>
+
+                  {/* Front luminous liquid wave */}
+                  <g className="vessel-wave-front">
+                    <path
+                      d="M -140 0 Q -105 5.5 -70 0 T 0 0 T 70 0 T 140 0 T 210 0 T 280 0 L 280 120 L -140 120 Z"
+                      fill={`url(#goal-liq-front-${uid})`}
+                    />
+                    {/* Glowing liquid meniscus edge */}
+                    <path
+                      d="M -140 0 Q -105 5.5 -70 0 T 0 0 T 70 0 T 140 0 T 210 0 T 280 0"
+                      fill="none"
+                      stroke={goalColors.meniscus}
+                      strokeWidth="1.6"
+                      strokeOpacity="0.92"
+                      filter={`url(#goal-liq-glow-${uid})`}
+                    />
+                  </g>
+
+                  {/* Gently rising micro-bubbles */}
+                  <circle cx="66" cy="28" r="1.7" fill={goalColors.bubble} className="vessel-bubble-1" />
+                  <circle cx="88" cy="40" r="1.4" fill="#FFFFFF" opacity="0.7" className="vessel-bubble-2" />
+                  <circle cx="102" cy="24" r="2" fill={goalColors.bubble} className="vessel-bubble-3" />
+                </motion.g>
+
+                {/* Subtle contrast scrim right behind the numeric readout */}
+                <circle cx={cx} cy={cy} r={34} fill={`url(#orb-text-scrim-${uid})`} />
+
+                {/* Curved glass specular reflection highlights */}
+                <path
+                  d="M 52 68 C 56 54 68 46 82 44"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeOpacity="0.46"
+                  strokeWidth="2.4"
+                  strokeLinecap="round"
+                />
+                <path
+                  d="M 48 79 C 48 75.5 48.8 73 49.6 71"
+                  fill="none"
+                  stroke="#FFFFFF"
+                  strokeOpacity="0.38"
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </g>
+
+              {/* Outer Glass Rim of Sphere */}
+              <circle
+                cx={cx}
+                cy={cy}
+                r={orbRadius}
+                fill={`url(#orb-glass-shine-${uid})`}
+                strokeWidth={1.3}
+                className="stroke-slate-300/90 dark:stroke-slate-600/75"
+              />
             </svg>
 
-            {/* Center Metric inside Ring */}
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-4">
-              <span className="text-2xl font-semibold tracking-tight font-mono tabular-nums text-slate-900 dark:text-white leading-none">
+            {/* Center Metric Readout over Liquid Orb */}
+            <div className="absolute inset-0 flex flex-col items-center justify-center text-center pointer-events-none px-5">
+              <span
+                className={`text-2xl font-semibold tracking-tight font-mono tabular-nums leading-none drop-shadow-xs ${
+                  todayTrackedSent > 0 ? 'text-white' : 'text-slate-900 dark:text-white'
+                }`}
+              >
                 <AnimatedCounter value={goalCompletionPct} suffix="%" />
               </span>
               <span
                 className={`mt-1 text-[11px] font-medium leading-tight ${
                   goalReached
-                    ? 'text-emerald-700 dark:text-emerald-400'
-                    : 'text-slate-500 dark:text-slate-400'
+                    ? 'text-emerald-100'
+                    : todayTrackedSent > 0
+                      ? 'text-sky-100'
+                      : 'text-slate-500 dark:text-slate-400'
                 }`}
               >
                 {goalReached ? 'Goal met' : `of ${dailyGoal.toLocaleString()} goal`}
@@ -388,34 +589,36 @@ export function DailyGoalCard({
             </div>
           </div>
 
-          {/* Quiet Ring Legend (no pills, no dots) */}
-          <div className="mt-3.5 flex items-center justify-center gap-4 text-[11px] text-slate-500 dark:text-slate-400">
+          {/* Quiet Dual-Ring Legend (hairline color swatches, zero dots/pills) */}
+          <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <span
-                className={`w-3 h-0.5 rounded-full ${
-                  goalReached ? 'bg-emerald-600 dark:bg-emerald-400' : 'bg-blue-600 dark:bg-sky-400'
+                className={`w-3.5 h-1 rounded-full ${
+                  goalReached
+                    ? 'bg-gradient-to-r from-emerald-400 to-emerald-600'
+                    : 'bg-gradient-to-r from-sky-400 to-blue-600'
                 }`}
                 aria-hidden="true"
               />
-              Daily goal
+              Daily goal ({goalCompletionPct}%)
             </span>
             <span className="inline-flex items-center gap-1.5">
               <span
-                className={`w-3 h-0.5 rounded-full ${
-                  gmailUsagePct >= 90
-                    ? 'bg-red-500 dark:bg-red-400'
-                    : gmailUsagePct >= 75
-                      ? 'bg-amber-500 dark:bg-amber-400'
-                      : 'bg-slate-400 dark:bg-slate-500'
+                className={`w-3.5 h-1 rounded-full ${
+                  gmailCapWarning
+                    ? 'bg-gradient-to-r from-rose-400 to-red-600'
+                    : gmailCapNear
+                      ? 'bg-gradient-to-r from-amber-300 to-amber-600'
+                      : 'bg-gradient-to-r from-sky-400 to-blue-600'
                 }`}
                 aria-hidden="true"
               />
-              Gmail limit ({gmailUsagePct}%)
+              Gmail cap ({gmailUsagePct}%)
             </span>
           </div>
         </div>
 
-        {/* Right: Structured Goal KPIs + Gmail Limit Scale */}
+        {/* Right: Structured Goal KPIs + Flowing Liquid Gmail Conduit */}
         <div className="lg:col-span-8 flex flex-col justify-between divide-y divide-slate-200/80 dark:divide-slate-800/80">
           {/* 3-Column Metric Row */}
           <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/80">
@@ -441,7 +644,7 @@ export function DailyGoalCard({
                   <>
                     <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
                     <span className="font-mono tabular-nums">
-                      {exceededBy > 0 ? `+${exceededBy} above target` : 'Office goal reached'}
+                      {exceededBy > 0 ? `+${exceededBy.toLocaleString()} above target` : 'Office goal reached'}
                     </span>
                   </>
                 ) : (
@@ -499,7 +702,7 @@ export function DailyGoalCard({
                     type="button"
                     disabled={syncingReplies}
                     onClick={() => void onSyncReplies()}
-                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-sky-400 hover:text-blue-800 dark:hover:text-sky-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     <RefreshCw className={`w-3 h-3 ${syncingReplies ? 'animate-spin' : ''}`} />
                     {syncingReplies ? 'Syncing' : 'Refresh'}
@@ -508,7 +711,7 @@ export function DailyGoalCard({
                   <button
                     type="button"
                     onClick={() => void onConnectGmail()}
-                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 whitespace-nowrap shrink-0 cursor-pointer"
+                    className="text-[11px] font-medium text-blue-700 dark:text-sky-400 hover:text-blue-800 dark:hover:text-sky-300 whitespace-nowrap shrink-0 cursor-pointer"
                   >
                     {gmailPreviouslyLinked ? 'Re-sync' : 'Sync Gmail'}
                   </button>
@@ -517,9 +720,9 @@ export function DailyGoalCard({
               <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
                 <span
                   className={`text-2xl font-semibold tracking-tight ${
-                    gmailUsagePct >= 90
+                    gmailCapWarning
                       ? 'text-red-600 dark:text-red-400'
-                      : gmailUsagePct >= 75
+                      : gmailCapNear
                         ? 'text-amber-700 dark:text-amber-400'
                         : 'text-slate-900 dark:text-white'
                   }`}
@@ -530,67 +733,122 @@ export function DailyGoalCard({
                   / {gmailDailyLimit.toLocaleString()}
                 </span>
               </div>
-              <p className="mt-1.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-                {remainingBeforeGmailCap.toLocaleString()} remaining in 24h
+              <p
+                className={`mt-1.5 text-xs font-mono tabular-nums ${
+                  gmailCapWarning
+                    ? 'text-red-600 dark:text-red-400 font-medium'
+                    : 'text-slate-500 dark:text-slate-400'
+                }`}
+              >
+                {gmailCapWarning
+                  ? `At ${gmailUsagePct}% of ${gmailDailyLimit.toLocaleString()} Gmail cap`
+                  : `${remainingBeforeGmailCap.toLocaleString()} remaining in 24h`}
               </p>
             </div>
           </div>
 
-          {/* Bottom: Gmail Limit Scale Bar with Goal Marker + Shift Breakdown */}
+          {/* Bottom: Flowing Liquid Glass Conduit against Gmail Daily Limit */}
           <div className="p-5 space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-              <span className="text-slate-600 dark:text-slate-300 font-medium">
-                Progress against Gmail daily limit
+              <span className="text-slate-700 dark:text-slate-200 font-medium">
+                Flow against Gmail daily limit
               </span>
               <span className="font-mono tabular-nums text-slate-500 dark:text-slate-400">
                 0 · Goal {dailyGoal.toLocaleString()} ({goalVsLimitPct}%) · Limit {gmailDailyLimit.toLocaleString()}
               </span>
             </div>
 
-            {/* Linear Scale Bar with Goal Marker (SVG, zero inline styles) */}
+            {/* Glassy Running Liquid Tube with Goal Marker */}
             <div className="pt-0.5">
               <svg
-                viewBox="0 0 1000 18"
+                viewBox="0 0 1000 22"
                 preserveAspectRatio="none"
                 role="img"
                 aria-label={`${gmailSent24h} of ${gmailDailyLimit} Gmail daily limit used, with daily goal marker at ${dailyGoal}`}
-                className="w-full h-4.5 overflow-visible"
+                className="w-full h-5.5 overflow-visible select-none"
               >
+                <defs>
+                  {/* Rounded horizontal glass tube clip */}
+                  <clipPath id={`limit-tube-clip-${uid}`}>
+                    <rect x={0} y={4} width={barFillWidth} height={14} rx={7} />
+                  </clipPath>
+
+                  {/* Running liquid fill gradient */}
+                  <linearGradient id={`limit-tube-grad-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor={limitColors.end} />
+                    <stop offset="55%" stopColor={limitColors.mid} />
+                    <stop offset="100%" stopColor={limitColors.start} />
+                  </linearGradient>
+
+                  {/* Sweeping liquid specular sheen */}
+                  <linearGradient id={`limit-sheen-${uid}`} x1="0%" y1="0%" x2="100%" y2="0%">
+                    <stop offset="0%" stopColor="#FFFFFF" stopOpacity="0" />
+                    <stop offset="50%" stopColor="#FFFFFF" stopOpacity="0.34" />
+                    <stop offset="100%" stopColor="#FFFFFF" stopOpacity="0" />
+                  </linearGradient>
+                </defs>
+
+                {/* Glass Channel Background */}
                 <rect
                   x={0}
                   y={4}
                   width={1000}
-                  height={10}
-                  rx={5}
-                  className="fill-slate-100 dark:fill-slate-800"
+                  height={14}
+                  rx={7}
+                  className="fill-slate-100 dark:fill-slate-900 stroke-slate-200/90 dark:stroke-slate-700/80"
+                  strokeWidth={1}
                 />
-                <motion.rect
-                  x={0}
-                  y={4}
-                  width={1000}
-                  height={10}
-                  rx={5}
-                  initial={{ scaleX: 0 }}
-                  animate={{
-                    scaleX: Math.max(gmailUsageRatio, gmailSent24h > 0 ? 0.014 : 0),
-                  }}
-                  transition={{ duration: 0.55, ease: [0.16, 1, 0.3, 1] }}
-                  className={`origin-left ${
-                    gmailQuota?.recentLimitBounce || gmailUsagePct >= 90
-                      ? 'fill-red-600 dark:fill-red-500'
-                      : gmailUsagePct >= 75
-                        ? 'fill-amber-500'
-                        : goalReached
-                          ? 'fill-emerald-600 dark:fill-emerald-400'
-                          : 'fill-blue-600 dark:fill-sky-400'
-                  }`}
-                />
+
+                {/* Flowing Liquid Fill inside Tube */}
+                <g clipPath={`url(#limit-tube-clip-${uid})`}>
+                  <rect
+                    x={0}
+                    y={4}
+                    width={1000}
+                    height={14}
+                    fill={`url(#limit-tube-grad-${uid})`}
+                  />
+
+                  {/* Moving internal liquid current wave */}
+                  <g className="chart-liquid-fast">
+                    <path
+                      d="M -280 9 Q -210 5 -140 9 T 0 9 T 140 9 T 280 9 T 420 9 T 560 9 T 700 9 T 840 9 T 980 9 T 1120 9 T 1260 9 L 1260 22 L -280 22 Z"
+                      fill={limitColors.crest}
+                      fillOpacity="0.22"
+                    />
+                  </g>
+
+                  {/* Traveling liquid gloss sweep */}
+                  <g className="chart-liquid-sheen">
+                    <rect
+                      x={0}
+                      y={4}
+                      width={220}
+                      height={14}
+                      fill={`url(#limit-sheen-${uid})`}
+                    />
+                  </g>
+
+                  {/* Crisp top glass specular highlight line */}
+                  <line
+                    x1={6}
+                    y1={7}
+                    x2={Math.max(6, barFillWidth - 6)}
+                    y2={7}
+                    stroke="#FFFFFF"
+                    strokeOpacity="0.35"
+                    strokeWidth={1.6}
+                    strokeLinecap="round"
+                  />
+                </g>
+
+                {/* Vertical Goal Target Pin on Gmail Limit Scale */}
                 {!goalExceedsLimit && (
                   <rect
                     x={Math.min(994, Math.max(4, Math.round(goalVsLimitRatio * 1000) - 2))}
                     y={0}
                     width={4}
-                    height={18}
+                    height={22}
                     rx={2}
                     className="fill-slate-900 dark:fill-white"
                   >
@@ -616,7 +874,7 @@ export function DailyGoalCard({
                 )}
               </div>
               {!gmailQuota && (
-                <span>Sync Gmail to replace estimate with live 24h quota</span>
+                <span>Sync Gmail to replace 500 estimate with live 24h quota</span>
               )}
             </div>
           </div>
