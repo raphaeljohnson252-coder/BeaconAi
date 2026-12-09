@@ -10,6 +10,7 @@
 @layer base {
   html {
     color-scheme: light;
+    scroll-behavior: smooth;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
     text-rendering: optimizeLegibility;
@@ -22,20 +23,32 @@
   body {
     font-family: var(--font-sans);
     background-color: #f6f8fb;
+    position: relative;
+    isolation: isolate;
+  }
+
+  body::before {
+    content: "";
+    position: fixed;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
     background-image:
-      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(37, 99, 235, 0.055), transparent 70%),
+      radial-gradient(ellipse 80% 45% at 50% -10%, rgba(37, 99, 235, 0.06), transparent 70%),
       radial-gradient(rgba(15, 23, 42, 0.045) 1px, transparent 1px);
     background-size: 100% 100%, 24px 24px;
-    background-attachment: fixed;
+    transform: translateZ(0);
   }
 
   html.dark body {
     background-color: #070b14;
+  }
+
+  html.dark body::before {
     background-image:
-      radial-gradient(ellipse 75% 42% at 50% -12%, rgba(37, 99, 235, 0.14), transparent 72%),
-      radial-gradient(rgba(148, 163, 184, 0.06) 1px, transparent 1px);
+      radial-gradient(ellipse 75% 42% at 50% -12%, rgba(37, 99, 235, 0.145), transparent 72%),
+      radial-gradient(rgba(148, 163, 184, 0.055) 1px, transparent 1px);
     background-size: 100% 100%, 24px 24px;
-    background-attachment: fixed;
   }
 
   h1, h2, h3, .font-display {
@@ -61,6 +74,7 @@
     inset 0 1px 0 rgba(255, 255, 255, 0.95),
     0 1px 2px rgba(15, 23, 42, 0.03),
     0 10px 26px -14px rgba(15, 23, 42, 0.08);
+  transition: border-color 220ms cubic-bezier(0.22, 1, 0.36, 1), box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.dark .surface-card {
@@ -68,7 +82,7 @@ html.dark .surface-card {
   border: 1px solid rgba(30, 41, 59, 0.95);
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.055),
-    0 1px 2px rgba(0, 0, 0, 0.3),
+    0 1px 2px rgba(0, 0, 0, 0.32),
     0 14px 32px -16px rgba(0, 0, 0, 0.58);
 }
 
@@ -76,7 +90,7 @@ html.dark .surface-card {
 .kpi-cell {
   position: relative;
   overflow: hidden;
-  transition: background-color 180ms cubic-bezier(0.16, 1, 0.3, 1);
+  transition: background-color 200ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .kpi-cell::before {
@@ -86,17 +100,17 @@ html.dark .surface-card {
   opacity: 0;
   pointer-events: none;
   background: radial-gradient(
-    240px circle at var(--mx, 50%) var(--my, 50%),
+    260px circle at var(--mx, 50%) var(--my, 50%),
     rgba(37, 99, 235, 0.075),
     transparent 70%
   );
-  transition: opacity 220ms ease;
+  transition: opacity 240ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 html.dark .kpi-cell::before {
   background: radial-gradient(
-    240px circle at var(--mx, 50%) var(--my, 50%),
-    rgba(56, 189, 248, 0.11),
+    260px circle at var(--mx, 50%) var(--my, 50%),
+    rgba(56, 189, 248, 0.115),
     transparent 70%
   );
 }
@@ -105,33 +119,50 @@ html.dark .kpi-cell::before {
   opacity: 1;
 }
 
+/* Crisp hover transition for clickable table & activity rows */
+.interactive-row {
+  transition: background-color 160ms cubic-bezier(0.22, 1, 0.36, 1), color 160ms ease;
+}
+
 /* Primary button specular bevel & tactile response */
 .btn-primary-polish {
   background: linear-gradient(180deg, #2563eb 0%, #1d4ed8 100%);
   box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.24),
+    inset 0 1px 0 rgba(255, 255, 255, 0.26),
     0 1px 2px rgba(29, 78, 216, 0.28),
     0 6px 14px -6px rgba(29, 78, 216, 0.45);
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), filter 150ms ease, box-shadow 150ms ease;
+  transition:
+    transform 160ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 160ms ease,
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .btn-primary-polish:hover:not(:disabled) {
   filter: brightness(1.06);
-  transform: translateY(-0.5px);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.3),
+    0 2px 4px rgba(29, 78, 216, 0.3),
+    0 10px 20px -8px rgba(29, 78, 216, 0.55);
 }
 
 .btn-primary-polish:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: translateY(0) scale(0.98);
   filter: brightness(0.98);
 }
 
 /* Tactile micro-press for buttons */
 .btn-press {
-  transition: transform 140ms cubic-bezier(0.16, 1, 0.3, 1), background-color 150ms ease, border-color 150ms ease, color 150ms ease, box-shadow 150ms ease;
+  transition:
+    transform 150ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 160ms ease,
+    border-color 160ms ease,
+    color 160ms ease,
+    box-shadow 160ms ease;
 }
 
 .btn-press:active:not(:disabled) {
-  transform: scale(0.98);
+  transform: scale(0.975);
 }
 
 /* Subtle custom scrollbars for drawers & tables */
@@ -314,6 +345,22 @@ html.dark * {
   animation: chartCrestRun 3.2s linear infinite;
 }
 
+@keyframes chartGhostBreath {
+  0%, 100% {
+    transform: translate3d(0px, 0px, 0);
+    opacity: 0.72;
+  }
+  50% {
+    transform: translate3d(6px, -2px, 0);
+    opacity: 0.96;
+  }
+}
+
+.chart-ghost-breath {
+  animation: chartGhostBreath 5.8s ease-in-out infinite;
+  will-change: transform, opacity;
+}
+
 .chart-bubble-a {
   animation: chartBubbleDrift 3.9s ease-in-out infinite;
 }
@@ -327,6 +374,9 @@ html.dark * {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
   *, *::before, *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;

@@ -166,27 +166,41 @@ export function OverviewView({
               disabled={togglingSafeMode}
               aria-pressed={!safeMode}
               onClick={() => void handleSwitchMode(false)}
-              className={`px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+              className={`relative px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
                 !safeMode
-                  ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                  ? 'text-slate-900 dark:text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              Stealth PNG
+              {!safeMode && (
+                <motion.span
+                  layoutId="overviewDeliveryModeBg"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                />
+              )}
+              <span className="relative z-10">Stealth PNG</span>
             </button>
             <button
               type="button"
               disabled={togglingSafeMode}
               aria-pressed={safeMode}
               onClick={() => void handleSwitchMode(true)}
-              className={`inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
+              className={`relative inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60 ${
                 safeMode
-                  ? 'bg-emerald-600 dark:bg-emerald-500 text-white shadow-xs'
+                  ? 'text-white'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              <Shield className="w-3.5 h-3.5 shrink-0" />
-              Safe Mode (No Pixel)
+              {safeMode && (
+                <motion.span
+                  layoutId="overviewDeliveryModeBg"
+                  transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                  className="absolute inset-0 bg-emerald-600 dark:bg-emerald-500 rounded-md shadow-xs pointer-events-none"
+                />
+              )}
+              <Shield className="relative z-10 w-3.5 h-3.5 shrink-0" />
+              <span className="relative z-10">Safe Mode (No Pixel)</span>
             </button>
           </div>
 
@@ -532,44 +546,53 @@ export function OverviewView({
                   aria-label="Filter activity by confidence"
                   className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-lg"
                 >
-                  <button
-                    type="button"
-                    aria-pressed={activityFilter === 'all'}
-                    onClick={() => setActivityFilter('all')}
-                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      activityFilter === 'all'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    All
-                  </button>
-                  <button
-                    type="button"
-                    aria-pressed={activityFilter === 'real'}
-                    onClick={() => setActivityFilter('real')}
-                    title={
-                      autoActivityCount > 0
-                        ? `Hide ${autoActivityCount} Apple / proxy auto-preloads`
-                        : 'Show confirmed and likely client activity only'
-                    }
-                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                      activityFilter === 'real'
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                    }`}
-                  >
-                    Real client
-                  </button>
+                  {(
+                    [
+                      { id: 'all', label: 'All', title: undefined },
+                      {
+                        id: 'real',
+                        label: 'Real client',
+                        title:
+                          autoActivityCount > 0
+                            ? `Hide ${autoActivityCount} Apple / proxy auto-preloads`
+                            : 'Show confirmed and likely client activity only',
+                      },
+                    ] as const
+                  ).map((opt) => {
+                    const active = activityFilter === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setActivityFilter(opt.id)}
+                        title={opt.title}
+                        className={`relative px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          active
+                            ? 'text-slate-900 dark:text-white'
+                            : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                        }`}
+                      >
+                        {active && (
+                          <motion.span
+                            layoutId="overviewActivityFilterBg"
+                            transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                            className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                          />
+                        )}
+                        <span className="relative z-10">{opt.label}</span>
+                      </button>
+                    );
+                  })}
                 </div>
               )}
               <button
                 type="button"
                 onClick={() => onNavigate('emails')}
-                className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                className="group text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 All emails
-                <ArrowRight className="w-3.5 h-3.5" />
+                <ArrowRight className="w-3.5 h-3.5 transition-transform duration-150 group-hover:translate-x-0.5" />
               </button>
             </div>
           </div>
@@ -611,7 +634,7 @@ export function OverviewView({
                     <button
                       type="button"
                       onClick={() => onSelectEmail(item.emailId)}
-                      className="w-full text-left px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors duration-150 flex items-start justify-between gap-3 cursor-pointer"
+                      className="interactive-row w-full text-left px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/50 flex items-start justify-between gap-3 cursor-pointer"
                     >
                       <div className="min-w-0">
                         <div className="flex items-center gap-2 text-xs sm:text-sm">

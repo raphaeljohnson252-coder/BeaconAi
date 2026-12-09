@@ -16,15 +16,19 @@ export function AnimatedCounter({
   value,
   decimals = 0,
   suffix = '',
-  durationMs = 460,
+  durationMs = 420,
   className,
 }: AnimatedCounterProps) {
   const [display, setDisplay] = useState<number>(value);
-  const fromRef = useRef<number>(value);
+  const currentRef = useRef<number>(value);
 
   useEffect(() => {
-    const startVal = fromRef.current;
-    if (startVal === value) return;
+    const startVal = currentRef.current;
+    if (Math.abs(startVal - value) < 1e-6) {
+      currentRef.current = value;
+      setDisplay(value);
+      return;
+    }
 
     const prefersReduced =
       typeof window !== 'undefined' &&
@@ -32,7 +36,7 @@ export function AnimatedCounter({
       window.matchMedia('(prefers-reduced-motion: reduce)').matches;
 
     if (prefersReduced) {
-      fromRef.current = value;
+      currentRef.current = value;
       setDisplay(value);
       return;
     }
@@ -43,14 +47,15 @@ export function AnimatedCounter({
     const tick = (now: number) => {
       const elapsed = now - startedAt;
       const t = Math.min(1, elapsed / durationMs);
-      // Cubic ease-out settling curve
-      const eased = 1 - Math.pow(1 - t, 3);
+      // Silky quartic ease-out settling curve
+      const eased = 1 - Math.pow(1 - t, 4);
       const current = startVal + (value - startVal) * eased;
+      currentRef.current = current;
       setDisplay(current);
       if (t < 1) {
         rafId = window.requestAnimationFrame(tick);
       } else {
-        fromRef.current = value;
+        currentRef.current = value;
         setDisplay(value);
       }
     };
@@ -58,7 +63,6 @@ export function AnimatedCounter({
     rafId = window.requestAnimationFrame(tick);
     return () => {
       window.cancelAnimationFrame(rafId);
-      fromRef.current = value;
     };
   }, [value, durationMs]);
 

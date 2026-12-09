@@ -949,6 +949,9 @@ function WorkspaceApp() {
   function handleNavigate(tab: NavTab) {
     setActiveTab(tab);
     setMobileMenuOpen(false);
+    if (typeof window !== 'undefined' && window.scrollY > 24) {
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    }
   }
 
   if (!authReady) {
@@ -976,7 +979,7 @@ function WorkspaceApp() {
           onClick={() => setIsDark((prev) => !prev)}
           aria-pressed={isDark}
           title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="btn-press inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md whitespace-nowrap cursor-pointer"
         >
           {isDark ? <Moon className="w-3.5 h-3.5 text-blue-400 shrink-0" /> : <Sun className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
           <span>{isDark ? 'Dark' : 'Light'}</span>
@@ -987,7 +990,7 @@ function WorkspaceApp() {
           onClick={handleToggleSound}
           aria-pressed={soundEnabled}
           title={soundEnabled ? 'Mute view alert chime' : 'Enable view alert chime'}
-          className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="btn-press inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md whitespace-nowrap cursor-pointer"
         >
           {soundEnabled ? (
             <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1005,7 +1008,7 @@ function WorkspaceApp() {
         aria-pressed={appConfig.safeNoPixelMode}
         onClick={() => void handleToggleSafeMode(!appConfig.safeNoPixelMode).catch(() => {})}
         title="Turn on Safe Mode (No Pixel) to stop Gmail tracking blocks without changing your API key"
-        className={`w-full inline-flex items-center justify-between px-2.5 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+        className={`btn-press w-full inline-flex items-center justify-between px-2.5 py-1.5 text-xs font-medium border rounded-md whitespace-nowrap cursor-pointer disabled:opacity-60 ${
           appConfig.safeNoPixelMode
             ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/70'
             : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700/80'
@@ -1185,7 +1188,7 @@ function WorkspaceApp() {
                 initial={{ x: '-100%' }}
                 animate={{ x: 0 }}
                 exit={{ x: '-100%' }}
-                transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+                transition={{ type: 'spring', stiffness: 400, damping: 38, mass: 0.85 }}
                 className="w-68 bg-white dark:bg-[#0F1624] h-full border-r border-slate-200 dark:border-slate-800 flex flex-col shadow-xl"
                 onClick={(e) => e.stopPropagation()}
               >
@@ -1463,30 +1466,30 @@ function WorkspaceApp() {
           )}
 
           {loadingData ? (
-            <div className="space-y-6" aria-label="Loading dashboard">
-              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200 dark:bg-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg overflow-hidden">
+            <div className="space-y-5" aria-label="Loading dashboard">
+              <div className="surface-card grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200/80 dark:bg-slate-800/90 rounded-2xl overflow-hidden">
                 {[0, 1, 2, 3].map((i) => (
-                  <div key={i} className="bg-white dark:bg-slate-900 p-6 space-y-3">
+                  <div key={i} className="bg-white/95 dark:bg-[#0D1422] p-5 space-y-3">
                     <div className="h-3 w-20 bg-slate-100 dark:bg-slate-800 rounded-xs animate-pulse" />
                     <div className="h-7 w-16 bg-slate-100 dark:bg-slate-800 rounded-xs animate-pulse" />
                     <div className="h-2.5 w-24 bg-slate-100 dark:bg-slate-800 rounded-xs animate-pulse" />
                   </div>
                 ))}
               </div>
-              <div className="h-56 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg animate-pulse" />
+              <div className="surface-card h-56 rounded-2xl animate-pulse" />
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                <div className="lg:col-span-7 h-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg animate-pulse" />
-                <div className="lg:col-span-5 h-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg animate-pulse" />
+                <div className="lg:col-span-7 surface-card h-64 rounded-2xl animate-pulse" />
+                <div className="lg:col-span-5 surface-card h-64 rounded-2xl animate-pulse" />
               </div>
             </div>
             ) : (
               <AnimatePresence mode="wait" initial={false}>
                 <motion.div
                   key={activeTab}
-                  initial={{ opacity: 0, y: 8 }}
+                  initial={{ opacity: 0, y: 6 }}
                   animate={{ opacity: 1, y: 0 }}
-                  exit={{ opacity: 0, y: -4 }}
-                  transition={{ duration: 0.18, ease: [0.16, 1, 0.3, 1] }}
+                  exit={{ opacity: 0, y: -3 }}
+                  transition={{ duration: 0.16, ease: [0.22, 1, 0.36, 1] }}
                 >
                   {activeTab === 'overview' && (
                     <OverviewView
@@ -1655,11 +1658,11 @@ function WorkspaceApp() {
               key={liveToast.id}
               initial={{ opacity: 0, y: 18, scale: 0.96 }}
               animate={{ opacity: 1, y: 0, scale: 1 }}
-              exit={{ opacity: 0, y: 12, scale: 0.96 }}
-              transition={{ duration: 0.22, ease: [0.16, 1, 0.3, 1] }}
+              exit={{ opacity: 0, y: 10, scale: 0.96 }}
+              transition={{ type: 'spring', stiffness: 420, damping: 32 }}
               role="status"
               aria-live="polite"
-              className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white dark:bg-[#0F1624] border border-slate-200 dark:border-slate-700 rounded-xl shadow-xl p-4 flex items-start gap-3"
+              className="fixed bottom-5 right-5 z-50 max-w-sm w-[calc(100vw-2.5rem)] bg-white/95 dark:bg-[#0F1624]/95 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/90 rounded-2xl shadow-xl p-4 flex items-start gap-3"
             >
               <div className="mt-0.5 shrink-0">
                 {liveToast.type === 'rate_limit' ? (

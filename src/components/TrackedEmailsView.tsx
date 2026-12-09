@@ -386,15 +386,22 @@ export function TrackedEmailsView({
                     key={opt.id}
                     type="button"
                     onClick={() => setConfidenceFilter(opt.id)}
-                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                    className={`relative px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
                       active
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        ? 'text-slate-900 dark:text-white'
                         : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
                     }`}
                   >
-                    <span>{opt.label}</span>
+                    {active && (
+                      <motion.span
+                        layoutId="emailsConfidenceFilterBg"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                      />
+                    )}
+                    <span className="relative z-10">{opt.label}</span>
                     <span
-                      className={`font-mono tabular-nums ${
+                      className={`relative z-10 font-mono tabular-nums ${
                         opt.id === 'confirmed' && opt.count > 0
                           ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
                           : opt.id === 'likely' && opt.count > 0

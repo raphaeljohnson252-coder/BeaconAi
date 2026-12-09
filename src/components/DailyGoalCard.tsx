@@ -1,5 +1,5 @@
 import { useEffect, useId, useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import {
   AlertTriangle,
   Check,
@@ -292,20 +292,30 @@ export function DailyGoalCard({
                 aria-label="Quick daily goal presets"
                 className="hidden md:inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg"
               >
-                {GOAL_PRESETS.map((preset) => (
-                  <button
-                    key={preset}
-                    type="button"
-                    onClick={() => setDraftGoal(String(preset))}
-                    className={`px-2 py-1 text-[11px] font-mono tabular-nums font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      parsedDraft === preset
-                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
-                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
-                    }`}
-                  >
-                    {preset}
-                  </button>
-                ))}
+                {GOAL_PRESETS.map((preset) => {
+                  const active = parsedDraft === preset;
+                  return (
+                    <button
+                      key={preset}
+                      type="button"
+                      onClick={() => setDraftGoal(String(preset))}
+                      className={`relative px-2 py-1 text-[11px] font-mono tabular-nums font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        active
+                          ? 'text-slate-900 dark:text-white'
+                          : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white'
+                      }`}
+                    >
+                      {active && (
+                        <motion.span
+                          layoutId="dailyGoalPresetActive"
+                          transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                          className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                        />
+                      )}
+                      <span className="relative z-10">{preset}</span>
+                    </button>
+                  );
+                })}
               </div>
               <button
                 type="submit"
@@ -329,15 +339,26 @@ export function DailyGoalCard({
       </div>
 
       {/* Inline Limit Warning while Editing */}
-      {editing && draftExceedsLimit && (
-        <div className="px-5 py-2.5 bg-amber-50/90 dark:bg-amber-950/35 border-b border-amber-200/80 dark:border-amber-800/60 flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
-          <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
-          <span>
-            {parsedDraft.toLocaleString()} emails/day exceeds your {gmailDailyLimit.toLocaleString()}/24h Gmail sending
-            limit and may trigger Gmail rate-limit blocks.
-          </span>
-        </div>
-      )}
+      <AnimatePresence initial={false}>
+        {editing && draftExceedsLimit && (
+          <motion.div
+            key="goal-limit-warning"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.2, ease: [0.22, 1, 0.36, 1] }}
+            className="overflow-hidden border-b border-amber-200/80 dark:border-amber-800/60"
+          >
+            <div className="px-5 py-2.5 bg-amber-50/90 dark:bg-amber-950/35 flex items-center gap-2 text-xs text-amber-900 dark:text-amber-200">
+              <AlertTriangle className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+              <span>
+                {parsedDraft.toLocaleString()} emails/day exceeds your {gmailDailyLimit.toLocaleString()}/24h Gmail sending
+                limit and may trigger Gmail rate-limit blocks.
+              </span>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
 
       {/* Main Content: Left Liquid Progress Orb + Right Structured Metrics & Flowing Conduit */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
@@ -768,7 +789,15 @@ export function DailyGoalCard({
                 <defs>
                   {/* Rounded horizontal glass tube clip */}
                   <clipPath id={`limit-tube-clip-${uid}`}>
-                    <rect x={0} y={4} width={barFillWidth} height={14} rx={7} />
+                    <motion.rect
+                      x={0}
+                      y={4}
+                      initial={false}
+                      animate={{ width: barFillWidth }}
+                      transition={{ type: 'spring', stiffness: 260, damping: 28 }}
+                      height={14}
+                      rx={7}
+                    />
                   </clipPath>
 
                   {/* Running liquid fill gradient */}
@@ -842,8 +871,10 @@ export function DailyGoalCard({
 
                 {/* Vertical Goal Target Pin on Gmail Limit Scale */}
                 {!goalExceedsLimit && (
-                  <rect
-                    x={Math.min(994, Math.max(4, Math.round(goalVsLimitRatio * 1000) - 2))}
+                  <motion.rect
+                    initial={false}
+                    animate={{ x: Math.min(994, Math.max(4, Math.round(goalVsLimitRatio * 1000) - 2)) }}
+                    transition={{ type: 'spring', stiffness: 320, damping: 30 }}
                     y={0}
                     width={4}
                     height={22}
@@ -853,7 +884,7 @@ export function DailyGoalCard({
                     <title>
                       Daily goal: {dailyGoal} emails ({goalVsLimitPct}% of {gmailDailyLimit} Gmail daily limit)
                     </title>
-                  </rect>
+                  </motion.rect>
                 )}
               </svg>
             </div>

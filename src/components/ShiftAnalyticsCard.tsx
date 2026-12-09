@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { motion } from 'motion/react';
+import { AnimatePresence, motion } from 'motion/react';
 import { ArrowRight, Check, Copy, Moon, Sun } from 'lucide-react';
 import type { DailyShiftRow, ShiftSummaryTotals, WorkShift } from '../types';
 import { copyToClipboard } from '../lib/format';
@@ -94,8 +94,8 @@ export function ShiftAnalyticsCard({
     <motion.section
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, delay: 0.07, ease: [0.16, 1, 0.3, 1] }}
-      className="surface-card rounded-xl overflow-hidden"
+      transition={{ duration: 0.28, delay: 0.07, ease: [0.22, 1, 0.36, 1] }}
+      className="surface-card rounded-2xl overflow-hidden"
     >
       {/* Header */}
       <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
@@ -170,18 +170,16 @@ export function ShiftAnalyticsCard({
           className="h-1 w-full bg-slate-100 dark:bg-slate-800/90 flex overflow-hidden"
         >
           <motion.div
-            initial={{ scaleX: 0 }}
-            animate={{ scaleX: 1 }}
-            transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-            style={{ width: `${dayShare}%` }}
-            className="h-full origin-left bg-gradient-to-r from-amber-400 to-amber-500"
+            initial={false}
+            animate={{ width: `${dayShare}%` }}
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            className="h-full bg-gradient-to-r from-amber-400 to-amber-500"
           />
           <motion.div
-            initial={{ scaleX: 0 }}
-            animate={{ scaleX: 1 }}
-            transition={{ duration: 0.45, delay: 0.04, ease: [0.16, 1, 0.3, 1] }}
-            style={{ width: `${nightShare}%` }}
-            className="h-full origin-left bg-gradient-to-r from-indigo-500 to-blue-600"
+            initial={false}
+            animate={{ width: `${nightShare}%` }}
+            transition={{ duration: 0.45, ease: [0.22, 1, 0.36, 1] }}
+            className="h-full bg-gradient-to-r from-indigo-500 to-blue-600"
           />
         </div>
       )}
@@ -192,85 +190,94 @@ export function ShiftAnalyticsCard({
         <button
           type="button"
           onClick={() => onInspectShift('day')}
-          className="group p-5 sm:p-6 text-left hover:bg-amber-50/35 dark:hover:bg-amber-500/[0.04] transition-colors cursor-pointer"
+          className="group flex flex-col justify-between p-5 sm:p-6 text-left hover:bg-amber-50/35 dark:hover:bg-amber-500/[0.04] transition-colors duration-200 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-              <Sun className="w-4 h-4 text-amber-500 shrink-0" />
-              Day Shift · 3:00 PM – 6:00 PM
-            </span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 opacity-80 group-hover:opacity-100">
-              Filter
-              <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
-            </span>
-          </div>
-
-          <div className="mt-2.5 flex items-baseline gap-2.5">
-            <span className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              <AnimatedCounter value={summary.day.sent} />
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">emails sent</span>
-            {totalDayNight > 0 && (
-              <span className="ml-auto text-xs font-mono tabular-nums text-amber-700 dark:text-amber-400 font-medium">
-                {dayShare}%
+          <div className="w-full">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <Sun className="w-4 h-4 text-amber-500 shrink-0" />
+                Day Shift · 3:00 PM – 6:00 PM
               </span>
-            )}
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 opacity-80 group-hover:opacity-100 transition-opacity">
+                Filter
+                <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
+              </span>
+            </div>
+
+            <div className="mt-2.5 flex items-baseline gap-2.5">
+              <span className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={summary.day.sent} />
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">emails sent</span>
+              {totalDayNight > 0 && (
+                <span className="ml-auto text-xs font-mono tabular-nums text-amber-700 dark:text-amber-400 font-medium">
+                  {dayShare}%
+                </span>
+              )}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              <span className="text-emerald-700 dark:text-emerald-400">{summary.day.opened} opened</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-violet-700 dark:text-violet-400">{summary.day.replied} replied</span>
+              {summary.day.bounced > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-600 dark:text-red-400">{summary.day.bounced} bounced</span>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            <span className="text-emerald-700 dark:text-emerald-400">{summary.day.opened} opened</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-violet-700 dark:text-violet-400">{summary.day.replied} replied</span>
-            {summary.day.bounced > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-red-600 dark:text-red-400">{summary.day.bounced} bounced</span>
-              </>
-            )}
-          </div>
+          <p className="mt-2 text-[11px] text-slate-400 dark:text-slate-500">
+            Afternoon outreach window in West Africa Time (Lagos WAT)
+          </p>
         </button>
 
         {/* Night Shift (11:00 PM - 2:00 AM WAT, midnight-grouped) */}
         <button
           type="button"
           onClick={() => onInspectShift('night')}
-          className="group p-5 sm:p-6 text-left hover:bg-indigo-50/40 dark:hover:bg-indigo-500/[0.05] transition-colors cursor-pointer"
+          className="group flex flex-col justify-between p-5 sm:p-6 text-left hover:bg-indigo-50/40 dark:hover:bg-indigo-500/[0.05] transition-colors duration-200 cursor-pointer"
         >
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
-              <Moon className="w-4 h-4 text-indigo-500 dark:text-indigo-400 shrink-0" />
-              Night Shift · 11:00 PM – 2:00 AM
-            </span>
-            <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 opacity-80 group-hover:opacity-100">
-              Filter
-              <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
-            </span>
-          </div>
-
-          <div className="mt-2.5 flex items-baseline gap-2.5">
-            <span className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              <AnimatedCounter value={summary.night.sent} />
-            </span>
-            <span className="text-xs text-slate-500 dark:text-slate-400">emails sent</span>
-            {totalDayNight > 0 && (
-              <span className="ml-auto text-xs font-mono tabular-nums text-indigo-700 dark:text-indigo-400 font-medium">
-                {nightShare}%
+          <div className="w-full">
+            <div className="flex items-center justify-between gap-2">
+              <span className="inline-flex items-center gap-2 text-xs font-semibold text-slate-800 dark:text-slate-200">
+                <Moon className="w-4 h-4 text-indigo-500 dark:text-indigo-400 shrink-0" />
+                Night Shift · 11:00 PM – 2:00 AM
               </span>
-            )}
+              <span className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 opacity-80 group-hover:opacity-100 transition-opacity">
+                Filter
+                <ArrowRight className="w-3 h-3 transition-transform duration-150 group-hover:translate-x-0.5" />
+              </span>
+            </div>
+
+            <div className="mt-2.5 flex items-baseline gap-2.5">
+              <span className="text-3xl font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={summary.night.sent} />
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">emails sent</span>
+              {totalDayNight > 0 && (
+                <span className="ml-auto text-xs font-mono tabular-nums text-indigo-700 dark:text-indigo-400 font-medium">
+                  {nightShare}%
+                </span>
+              )}
+            </div>
+
+            <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+              <span className="text-emerald-700 dark:text-emerald-400">{summary.night.opened} opened</span>
+              <span aria-hidden="true">·</span>
+              <span className="text-violet-700 dark:text-violet-400">{summary.night.replied} replied</span>
+              {summary.night.bounced > 0 && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span className="text-red-600 dark:text-red-400">{summary.night.bounced} bounced</span>
+                </>
+              )}
+            </div>
           </div>
 
-          <div className="mt-2 flex flex-wrap items-center gap-x-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
-            <span className="text-emerald-700 dark:text-emerald-400">{summary.night.opened} opened</span>
-            <span aria-hidden="true">·</span>
-            <span className="text-violet-700 dark:text-violet-400">{summary.night.replied} replied</span>
-            {summary.night.bounced > 0 && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="text-red-600 dark:text-red-400">{summary.night.bounced} bounced</span>
-              </>
-            )}
-          </div>
-          <p className="mt-1.5 text-[11px] text-slate-400 dark:text-slate-500">
+          <p className="mt-2 text-[11px] text-slate-400 dark:text-slate-500">
             12:00–2:00 AM sends are grouped with the 11:00 PM night shift that started them
           </p>
         </button>
@@ -295,58 +302,72 @@ export function ShiftAnalyticsCard({
         </div>
       )}
 
-      {/* Daily Shift Log (when viewing 7d / 14d / All) */}
-      {range !== 'today' && activeDailyRows.length > 0 && (
-        <div className="border-t border-slate-200/80 dark:border-slate-800/80 overflow-x-auto">
-          <table className="w-full text-left border-collapse text-xs">
-            <thead>
-              <tr className="bg-slate-50/70 dark:bg-slate-950/50 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                <th className="py-2 px-5">Shift date (Lagos)</th>
-                <th className="py-2 px-4 text-right">Day (3–6 PM)</th>
-                <th className="py-2 px-4 text-right">Night (11 PM–2 AM)</th>
-                <th className="py-2 px-4 text-right">Off-hours</th>
-                <th className="py-2 px-5 text-right">Total</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70 font-mono tabular-nums">
-              {activeDailyRows.map((row) => (
-                <tr key={row.date} className="hover:bg-slate-50/60 dark:hover:bg-slate-800/30">
-                  <td className="py-2 px-5 font-sans font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
-                    {row.label}
-                    {row.date === lagosNow.todayShiftDate && (
-                      <span className="ml-1.5 text-[11px] text-blue-700 dark:text-blue-400 font-normal">
-                        Today
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 px-4 text-right text-slate-900 dark:text-slate-100">
-                    {row.day.sent}
-                    {row.day.opened > 0 && (
-                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 ml-1">
-                        ({row.day.opened} open)
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 px-4 text-right text-slate-900 dark:text-slate-100">
-                    {row.night.sent}
-                    {row.night.opened > 0 && (
-                      <span className="text-[11px] text-emerald-700 dark:text-emerald-400 ml-1">
-                        ({row.night.opened} open)
-                      </span>
-                    )}
-                  </td>
-                  <td className="py-2 px-4 text-right text-slate-500 dark:text-slate-400">
-                    {row.off.sent}
-                  </td>
-                  <td className="py-2 px-5 text-right font-semibold text-slate-900 dark:text-white">
-                    {row.totalSent}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>
-      )}
+      {/* Daily Shift Log (smoothly glides open when viewing 7d / 14d / All) */}
+      <AnimatePresence initial={false}>
+        {range !== 'today' && activeDailyRows.length > 0 && (
+          <motion.div
+            key="shift-daily-log"
+            initial={{ opacity: 0, height: 0 }}
+            animate={{ opacity: 1, height: 'auto' }}
+            exit={{ opacity: 0, height: 0 }}
+            transition={{ duration: 0.24, ease: [0.22, 1, 0.36, 1] }}
+            className="border-t border-slate-200/80 dark:border-slate-800/80 overflow-hidden"
+          >
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="bg-slate-50/70 dark:bg-slate-950/50 border-b border-slate-200/80 dark:border-slate-800 text-[11px] font-semibold text-slate-500 dark:text-slate-400">
+                    <th className="py-2 px-5">Shift date (Lagos)</th>
+                    <th className="py-2 px-4 text-right">Day (3–6 PM)</th>
+                    <th className="py-2 px-4 text-right">Night (11 PM–2 AM)</th>
+                    <th className="py-2 px-4 text-right">Off-hours</th>
+                    <th className="py-2 px-5 text-right">Total</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-200/70 dark:divide-slate-800/70 font-mono tabular-nums">
+                  {activeDailyRows.map((row) => (
+                    <tr
+                      key={row.date}
+                      className="interactive-row hover:bg-slate-50/60 dark:hover:bg-slate-800/30"
+                    >
+                      <td className="py-2 px-5 font-sans font-medium text-slate-800 dark:text-slate-200 whitespace-nowrap">
+                        {row.label}
+                        {row.date === lagosNow.todayShiftDate && (
+                          <span className="ml-1.5 text-[11px] text-blue-700 dark:text-blue-400 font-normal">
+                            Today
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-4 text-right text-slate-900 dark:text-slate-100">
+                        {row.day.sent}
+                        {row.day.opened > 0 && (
+                          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 ml-1">
+                            ({row.day.opened} open)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-4 text-right text-slate-900 dark:text-slate-100">
+                        {row.night.sent}
+                        {row.night.opened > 0 && (
+                          <span className="text-[11px] text-emerald-700 dark:text-emerald-400 ml-1">
+                            ({row.night.opened} open)
+                          </span>
+                        )}
+                      </td>
+                      <td className="py-2 px-4 text-right text-slate-500 dark:text-slate-400">
+                        {row.off.sent}
+                      </td>
+                      <td className="py-2 px-5 text-right font-semibold text-slate-900 dark:text-white">
+                        {row.totalSent}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
     </motion.section>
   );
 }

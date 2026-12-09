@@ -58,6 +58,15 @@ export function EmailDetailDrawer({
     setConfirmDelete(false);
   }, [email?.id]);
 
+  useEffect(() => {
+    if (!email) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [email, onClose]);
+
   async function handleCopy(key: string, text: string) {
     const ok = await copyToClipboard(text);
     if (ok) {
@@ -203,7 +212,7 @@ export function EmailDetailDrawer({
             initial={{ x: '100%' }}
             animate={{ x: 0 }}
             exit={{ x: '100%' }}
-            transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
+            transition={{ type: 'spring', stiffness: 390, damping: 38, mass: 0.85 }}
             className="w-full max-w-xl bg-white dark:bg-[#0D1422] h-full border-l border-slate-200/90 dark:border-slate-800/90 flex flex-col overflow-hidden shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >

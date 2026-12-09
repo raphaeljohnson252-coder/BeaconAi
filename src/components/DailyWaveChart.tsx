@@ -1,5 +1,5 @@
-import { useEffect, useId, useMemo, useRef, useState } from 'react';
-import { motion } from 'motion/react';
+import { useId, useMemo, useRef, useState } from 'react';
+import { AnimatePresence, motion } from 'motion/react';
 import type { DailySeriesPoint } from '../types';
 
 interface DailyWaveChartProps {
@@ -87,38 +87,10 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
   const uid = useId().replace(/:/g, '');
   const [mode, setMode] = useState<WaveMode>('all');
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
-  const [phase, setPhase] = useState(0);
   const svgRef = useRef<SVGSVGElement | null>(null);
-
-  // Smooth running liquid wave phase (pauses automatically for reduced motion or hidden tab)
-  useEffect(() => {
-    const media = window.matchMedia('(prefers-reduced-motion: reduce)');
-    if (media.matches) return;
-
-    let rafId = 0;
-    let lastTime = performance.now();
-
-    const tick = (now: number) => {
-      if (document.visibilityState === 'visible') {
-        const dt = Math.min(0.05, (now - lastTime) / 1000);
-        setPhase((prev) => (prev + dt * 2.85) % (Math.PI * 200));
-      }
-      lastTime = now;
-      rafId = window.requestAnimationFrame(tick);
-    };
-
-    rafId = window.requestAnimationFrame(tick);
-    return () => window.cancelAnimationFrame(rafId);
-  }, []);
 
   const showSent = mode === 'all' || mode === 'day' || mode === 'night';
   const showEngagement = mode === 'all' || mode === 'engagement';
-
-  const getSentMetric = (d: DailySeriesPoint) => {
-    if (mode === 'day') return d.daySent;
-    if (mode === 'night') return d.nightSent;
-    return d.sent;
-  };
 
   const maxDayValue = useMemo(() => {
     const vals = dailySeries.map((d) => {
@@ -153,83 +125,57 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
   const count = Math.max(2, dailySeries.length);
   const stepX = usableW / (count - 1);
 
-  const mapY = (val: number) => {
-    if (val <= 0) return baselineY - 2;
-    const ratio = val / maxDayValue;
-    return baselineY - Math.max(10, ratio * usableH);
-  };
+  // Exact data anchor points + memoized smooth spline paths (zero per-frame React re-renders;
+  // all liquid motion runs on pure GPU-composited CSS layers at 60/120fps)
+  const {
+    exactPoints,
+    sentFrontArea,
+    sentFrontLine,
+    sentGhostArea,
+    opensArea,
+    opensLine,
+    clicksLine,
+  } = useMemo(() => {
+    const mapY = (val: number) => {
+      if (val <= 0) return baselineY - 2.5;
+      const ratio = val / maxDayValue;
+      return baselineY - Math.max(10, ratio * usableH);
+    };
 
-  // Exact data anchor points (used for hover dots & crisp alignment)
-  const exactPoints = useMemo(() => {
-    return dailySeries.map((d, i) => {
+    const getSent = (d: DailySeriesPoint) => {
+      if (mode === 'day') return d.daySent;
+      if (mode === 'night') return d.nightSent;
+      return d.sent;
+    };
+
+    const anchors = dailySeries.map((d, i) => {
       const x = padLeft + i * stepX;
       return {
         x,
-        sentY: mapY(getSentMetric(d)),
+        sentY: mapY(getSent(d)),
         opensY: mapY(d.opens),
         clicksY: mapY(d.clicks),
       };
     });
-  }, [dailySeries, maxDayValue, stepX, mode]);
 
-  // Sub-sampled flowing wave paths with gentle liquid undulation
-  const sampleWavePoints = (
-    getter: (d: DailySeriesPoint) => number,
-    phaseOffset: number,
-    ampScale: number
-  ): Point[] => {
-    if (dailySeries.length === 0) return [];
-    const subSteps = 4; // 4 interpolated points per day for silky liquid ripple
-    const pts: Point[] = [];
-    const totalSegs = dailySeries.length - 1;
+    const sentPts: Point[] = anchors.map((a) => ({ x: a.x, y: a.sentY }));
+    const ghostPts: Point[] = dailySeries.map((d, i) => ({
+      x: padLeft + i * stepX,
+      y: mapY(getSent(d) * 0.88),
+    }));
+    const opensPts: Point[] = anchors.map((a) => ({ x: a.x, y: a.opensY }));
+    const clicksPts: Point[] = anchors.map((a) => ({ x: a.x, y: a.clicksY }));
 
-    for (let i = 0; i <= totalSegs * subSteps; i++) {
-      const t = i / subSteps;
-      const idx = Math.min(totalSegs - 1, Math.floor(t));
-      const frac = t - idx;
-
-      // Cosine interpolation between neighboring days for natural fluid slope
-      const smoothFrac = (1 - Math.cos(frac * Math.PI)) * 0.5;
-      const v0 = getter(dailySeries[idx]);
-      const v1 = getter(dailySeries[Math.min(totalSegs, idx + 1)]);
-      const interpVal = v0 + (v1 - v0) * smoothFrac;
-
-      const x = padLeft + t * stepX;
-      const baseY = interpVal <= 0 ? baselineY - 3 : baselineY - Math.max(10, (interpVal / maxDayValue) * usableH);
-
-      // Running liquid surface swell traveling continuously from left to right
-      const energy = interpVal > 0 ? 1 : 0.42;
-      const ripple =
-        Math.sin(t * 1.35 - phase + phaseOffset) * 4.4 * ampScale * energy +
-        Math.cos(t * 2.4 - phase * 1.35 + phaseOffset) * 1.8 * ampScale * energy;
-
-      const y = Math.min(baselineY - 1.5, Math.max(padTop - 4, baseY + ripple));
-      pts.push({ x, y });
-    }
-    return pts;
-  };
-
-  const sentFrontPts = showSent ? sampleWavePoints(getSentMetric, 0, 1.0) : [];
-  const sentGhostPts = showSent ? sampleWavePoints((d) => getSentMetric(d) * 0.91, 1.85, 1.35) : [];
-  const opensPts = showEngagement ? sampleWavePoints((d) => d.opens, 2.6, 0.9) : [];
-  const clicksPts = showEngagement ? sampleWavePoints((d) => d.clicks, 3.8, 0.65) : [];
-
-  const sentFrontArea = useMemo(
-    () => (sentFrontPts.length > 0 ? buildClosedAreaPath(sentFrontPts, baselineY) : ''),
-    [sentFrontPts, baselineY]
-  );
-  const sentFrontLine = useMemo(
-    () => (sentFrontPts.length > 0 ? buildSmoothSplinePath(sentFrontPts) : ''),
-    [sentFrontPts]
-  );
-  const opensArea = useMemo(
-    () => (opensPts.length > 0 ? buildClosedAreaPath(opensPts, baselineY) : ''),
-    [opensPts, baselineY]
-  );
-  const opensLine = useMemo(
-    () => (opensPts.length > 0 ? buildSmoothSplinePath(opensPts) : ''),
-    [opensPts]
-  );
+    return {
+      exactPoints: anchors,
+      sentFrontArea: showSent && sentPts.length > 0 ? buildClosedAreaPath(sentPts, baselineY) : '',
+      sentFrontLine: showSent && sentPts.length > 0 ? buildSmoothSplinePath(sentPts) : '',
+      sentGhostArea: showSent && ghostPts.length > 0 ? buildClosedAreaPath(ghostPts, baselineY) : '',
+      opensArea: showEngagement && opensPts.length > 0 ? buildClosedAreaPath(opensPts, baselineY) : '',
+      opensLine: showEngagement && opensPts.length > 0 ? buildSmoothSplinePath(opensPts) : '',
+      clicksLine: showEngagement && clicksPts.length > 0 ? buildSmoothSplinePath(clicksPts) : '',
+    };
+  }, [dailySeries, maxDayValue, mode, showEngagement, showSent, stepX, usableH]);
 
   // Seamless 280px repeating liquid ribbon path (spans -280..1120 so translate3d(-280px -> 0) loops invisibly)
   const buildFlowRibbon = (yMid: number, amp: number, thickness: number): string => {
@@ -246,13 +192,18 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
     return `${top}${bottom} Z`;
   };
 
-  const liquidRibbonUpper = useMemo(() => buildFlowRibbon(78, 12, 26), []);
-  const liquidRibbonMid = useMemo(() => buildFlowRibbon(118, 10, 28), []);
+  const liquidRibbonUpper = useMemo(() => buildFlowRibbon(76, 12, 26), []);
+  const liquidRibbonMid = useMemo(() => buildFlowRibbon(116, 10, 28), []);
   const liquidRibbonLower = useMemo(() => buildFlowRibbon(148, 8, 22), []);
   const opensRibbon = useMemo(() => buildFlowRibbon(132, 9, 24), []);
 
   const activeDay = hoveredIndex !== null ? dailySeries[hoveredIndex] : null;
   const activeAnchor = hoveredIndex !== null ? exactPoints[hoveredIndex] : null;
+
+  // Percentage X clamped cleanly inside [12%, 88%] for the floating tooltip
+  const tooltipLeftPct = activeAnchor
+    ? Math.max(12, Math.min(88, (activeAnchor.x / W) * 100))
+    : 50;
 
   const handlePointerMove = (e: React.PointerEvent<SVGSVGElement>) => {
     const rect = svgRef.current?.getBoundingClientRect();
@@ -260,15 +211,17 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
     const relX = ((e.clientX - rect.left) / rect.width) * W;
     const idx = Math.round((relX - padLeft) / stepX);
     const clamped = Math.max(0, Math.min(dailySeries.length - 1, idx));
-    setHoveredIndex(clamped);
+    if (clamped !== hoveredIndex) {
+      setHoveredIndex(clamped);
+    }
   };
 
   return (
     <motion.section
       initial={{ opacity: 0, y: 10 }}
       animate={{ opacity: 1, y: 0 }}
-      transition={{ duration: 0.28, delay: 0.05, ease: [0.16, 1, 0.3, 1] }}
-      className="surface-card rounded-xl p-5 sm:p-6"
+      transition={{ duration: 0.28, delay: 0.05, ease: [0.22, 1, 0.36, 1] }}
+      className="surface-card rounded-2xl p-5 sm:p-6"
     >
       {/* Header & Interactive Wave Mode Controls */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-4 border-b border-slate-200/80 dark:border-slate-800/80">
@@ -322,13 +275,13 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
           </div>
 
           {/* Live Readout */}
-          <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-700 pl-3 min-w-[210px] text-right">
+          <span className="text-xs font-mono tabular-nums text-slate-700 dark:text-slate-200 border-l border-slate-200 dark:border-slate-700 pl-3 min-w-[205px] text-right">
             {activeDay
               ? mode === 'day'
                 ? `${activeDay.label} Day: ${activeDay.daySent} sent`
                 : mode === 'night'
                   ? `${activeDay.label} Night: ${activeDay.nightSent} sent`
-                  : `${activeDay.label}: ${activeDay.sent} sent (${activeDay.daySent}d/${activeDay.nightSent}n) · ${activeDay.opens} opens`
+                  : `${activeDay.label}: ${activeDay.sent} sent · ${activeDay.opens} opens`
               : `${totalSent14d} ${mode === 'day' ? 'Day' : mode === 'night' ? 'Night' : ''} sent in 14d · Peak ${maxDayValue}/day`}
           </span>
         </div>
@@ -369,6 +322,54 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
 
       {/* Interactive Flowing Wave SVG */}
       <div className="mt-2 relative select-none">
+        {/* Crisp Floating Hover Tooltip */}
+        <AnimatePresence>
+          {activeDay && activeAnchor && (
+            <motion.div
+              key="wave-tooltip"
+              initial={{ opacity: 0, y: 4, scale: 0.96 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 2, scale: 0.97 }}
+              transition={{ duration: 0.14, ease: [0.22, 1, 0.36, 1] }}
+              style={{ left: `${tooltipLeftPct}%` }}
+              className="pointer-events-none absolute top-0 z-20 -translate-x-1/2 rounded-xl bg-white/95 dark:bg-slate-900/95 backdrop-blur-md border border-slate-200/90 dark:border-slate-700/90 shadow-lg px-3 py-2 text-[11px] whitespace-nowrap transition-[left] duration-150 ease-out"
+            >
+              <div className="font-semibold text-slate-900 dark:text-white flex items-center justify-between gap-3">
+                <span>{activeDay.label}</span>
+                {activeDay.sent > 0 && (
+                  <span className="font-mono tabular-nums text-[10px] text-slate-400 dark:text-slate-500">
+                    {activeDay.daySent}d / {activeDay.nightSent}n
+                  </span>
+                )}
+              </div>
+              <div className="mt-1 flex items-center gap-2.5 font-mono tabular-nums">
+                {showSent && (
+                  <span className="text-blue-700 dark:text-sky-400 font-semibold">
+                    {mode === 'day'
+                      ? activeDay.daySent
+                      : mode === 'night'
+                        ? activeDay.nightSent
+                        : activeDay.sent}{' '}
+                    sent
+                  </span>
+                )}
+                {showEngagement && (
+                  <>
+                    <span className="text-emerald-700 dark:text-emerald-400 font-medium">
+                      {activeDay.opens} open{activeDay.opens === 1 ? '' : 's'}
+                    </span>
+                    {activeDay.clicks > 0 && (
+                      <span className="text-violet-700 dark:text-violet-400 font-medium">
+                        {activeDay.clicks} click{activeDay.clicks === 1 ? '' : 's'}
+                      </span>
+                    )}
+                  </>
+                )}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+
         <svg
           ref={svgRef}
           viewBox={`0 0 ${W} ${H}`}
@@ -388,7 +389,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
 
             {/* Deeper ghost harmonic sent wave fill */}
             <linearGradient id={`sent-ghost-${uid}`} x1="0%" y1="0%" x2="0%" y2="100%">
-              <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.28" />
+              <stop offset="0%" stopColor="#60A5FA" stopOpacity="0.26" />
               <stop offset="100%" stopColor="#1D4ED8" stopOpacity="0.02" />
             </linearGradient>
 
@@ -456,31 +457,41 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
             strokeWidth="1"
           />
 
-          {/* Secondary Ghost Harmonic Wave (Counter-phase Liquid Swell) */}
-          {showSent && sentGhostPts.length > 0 && (
-            <path
-              d={buildClosedAreaPath(sentGhostPts, baselineY)}
+          {/* Secondary Ghost Harmonic Wave (GPU-composited gentle liquid swell) */}
+          {showSent && sentGhostArea && (
+            <motion.path
+              key={`ghost-${mode}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.35, ease: [0.22, 1, 0.36, 1] }}
+              d={sentGhostArea}
               fill={`url(#sent-ghost-${uid})`}
+              className="chart-ghost-breath"
             />
           )}
 
           {/* Primary Running Liquid Wave (Emails Sent) */}
           {showSent && sentFrontArea && (
-            <>
+            <motion.g
+              key={`sent-${mode}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+            >
               <path d={sentFrontArea} fill={`url(#sent-fill-${uid})`} />
 
-              {/* Running internal liquid currents, sheen sweep & drifting bubbles */}
+              {/* Pure GPU-composited internal liquid currents, sheen sweep & drifting bubbles */}
               <g clipPath={`url(#sent-clip-${uid})`} pointerEvents="none">
                 <path
                   d={liquidRibbonUpper}
                   fill="#7DD3FC"
-                  opacity="0.22"
+                  opacity="0.24"
                   className="chart-liquid-fast"
                 />
                 <path
                   d={liquidRibbonMid}
                   fill="#38BDF8"
-                  opacity="0.18"
+                  opacity="0.19"
                   className="chart-liquid-back"
                 />
                 <path
@@ -524,12 +535,17 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
                 opacity="0.85"
                 className="chart-crest-run"
               />
-            </>
+            </motion.g>
           )}
 
           {/* Opens Running Liquid Layer */}
           {showEngagement && opensArea && (
-            <>
+            <motion.g
+              key={`opens-${mode}`}
+              initial={{ opacity: 0 }}
+              animate={{ opacity: 1 }}
+              transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+            >
               <path d={opensArea} fill={`url(#opens-fill-${uid})`} />
               <g clipPath={`url(#opens-clip-${uid})`} pointerEvents="none">
                 <path
@@ -556,13 +572,13 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
                 opacity="0.75"
                 className="chart-crest-run"
               />
-            </>
+            </motion.g>
           )}
 
           {/* Clicks Delicate Wave Line */}
-          {showEngagement && clicksPts.length > 0 && (
+          {showEngagement && clicksLine && (
             <path
-              d={buildSmoothSplinePath(clicksPts)}
+              d={clicksLine}
               fill="none"
               stroke="#8B5CF6"
               strokeWidth="1.75"
@@ -572,51 +588,57 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
             />
           )}
 
-          {/* Hover Vertical Scrubber & Luminous Anchor Dots */}
+          {/* Smooth Spring-Gliding Hover Scrubber & Luminous Anchor Dots */}
           {activeAnchor && activeDay && (
-            <g>
+            <motion.g
+              initial={false}
+              animate={{ x: activeAnchor.x }}
+              transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.6 }}
+            >
               <line
-                x1={activeAnchor.x}
+                x1={0}
                 y1={padTop - 4}
-                x2={activeAnchor.x}
+                x2={0}
                 y2={baselineY}
-                className="stroke-blue-500/45 dark:stroke-sky-400/45"
+                className="stroke-blue-500/50 dark:stroke-sky-400/50"
                 strokeWidth="1.25"
                 strokeDasharray="3 3"
               />
               {showSent && (
-                <>
+                <motion.g
+                  initial={false}
+                  animate={{ y: activeAnchor.sentY }}
+                  transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.6 }}
+                >
+                  <circle cx={0} cy={0} r="8" fill="#38BDF8" opacity="0.24" />
                   <circle
-                    cx={activeAnchor.x}
-                    cy={activeAnchor.sentY}
-                    r="7"
-                    fill="#38BDF8"
-                    opacity="0.22"
-                  />
-                  <circle
-                    cx={activeAnchor.x}
-                    cy={activeAnchor.sentY}
-                    r="3.8"
+                    cx={0}
+                    cy={0}
+                    r="4"
                     fill="#2563EB"
                     stroke="#FFFFFF"
-                    strokeWidth="1.6"
+                    strokeWidth="1.75"
                   />
-                </>
+                </motion.g>
               )}
               {showEngagement && (
                 <>
-                  <circle
-                    cx={activeAnchor.x}
-                    cy={activeAnchor.opensY}
-                    r="3.4"
+                  <motion.circle
+                    initial={false}
+                    animate={{ cy: activeAnchor.opensY }}
+                    transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.6 }}
+                    cx={0}
+                    r="3.5"
                     fill="#10B981"
                     stroke="#FFFFFF"
                     strokeWidth="1.5"
                   />
                   {activeDay.clicks > 0 && (
-                    <circle
-                      cx={activeAnchor.x}
-                      cy={activeAnchor.clicksY}
+                    <motion.circle
+                      initial={false}
+                      animate={{ cy: activeAnchor.clicksY }}
+                      transition={{ type: 'spring', stiffness: 520, damping: 38, mass: 0.6 }}
+                      cx={0}
                       r="3"
                       fill="#8B5CF6"
                       stroke="#FFFFFF"
@@ -625,7 +647,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
                   )}
                 </>
               )}
-            </g>
+            </motion.g>
           )}
 
           {/* X-Axis Day Labels */}
@@ -640,7 +662,7 @@ export function DailyWaveChart({ dailySeries }: DailyWaveChartProps) {
                 x={x}
                 y={H - 6}
                 textAnchor={idx === 0 ? 'start' : idx === dailySeries.length - 1 ? 'end' : 'middle'}
-                className={`text-[10.5px] font-mono tabular-nums transition-colors ${
+                className={`text-[10.5px] font-mono tabular-nums transition-colors duration-150 ${
                   isActive
                     ? 'fill-blue-700 dark:fill-sky-400 font-semibold'
                     : 'fill-slate-500 dark:fill-slate-400'
