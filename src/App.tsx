@@ -967,7 +967,7 @@ function WorkspaceApp() {
   const activeNavLabel = visibleNavItems.find((n) => n.id === activeTab)?.label || 'Overview';
 
   const SidebarPreferences = (
-    <div className="px-3.5 py-3.5 border-t border-slate-200 dark:border-slate-800 space-y-2">
+    <div className="sidebar-prefs-wrap px-3 py-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-col gap-1.5">
       <PWAInstallButton variant="sidebar" />
       {/* Compact side-by-side utility toggles */}
       <div className="grid grid-cols-2 gap-1.5">
@@ -976,7 +976,7 @@ function WorkspaceApp() {
           onClick={() => setIsDark((prev) => !prev)}
           aria-pressed={isDark}
           title={isDark ? 'Switch to light mode' : 'Switch to dark mode'}
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
         >
           {isDark ? <Moon className="w-3.5 h-3.5 text-blue-400 shrink-0" /> : <Sun className="w-3.5 h-3.5 text-amber-600 shrink-0" />}
           <span>{isDark ? 'Dark' : 'Light'}</span>
@@ -987,7 +987,7 @@ function WorkspaceApp() {
           onClick={handleToggleSound}
           aria-pressed={soundEnabled}
           title={soundEnabled ? 'Mute view alert chime' : 'Enable view alert chime'}
-          className="inline-flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="inline-flex items-center justify-center gap-1.5 px-2 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-700/80 rounded-md transition-colors whitespace-nowrap cursor-pointer"
         >
           {soundEnabled ? (
             <Volume2 className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
@@ -1005,13 +1005,13 @@ function WorkspaceApp() {
         aria-pressed={appConfig.safeNoPixelMode}
         onClick={() => void handleToggleSafeMode(!appConfig.safeNoPixelMode).catch(() => {})}
         title="Turn on Safe Mode (No Pixel) to stop Gmail tracking blocks without changing your API key"
-        className={`w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
+        className={`w-full inline-flex items-center justify-between px-2.5 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer disabled:opacity-60 ${
           appConfig.safeNoPixelMode
             ? 'bg-emerald-50 dark:bg-emerald-500/15 text-emerald-800 dark:text-emerald-300 border-emerald-300 dark:border-emerald-700/70'
             : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700/80'
         }`}
       >
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
           <Shield
             className={`w-3.5 h-3.5 shrink-0 ${
               appConfig.safeNoPixelMode
@@ -1019,10 +1019,10 @@ function WorkspaceApp() {
                 : 'text-slate-500 dark:text-slate-400'
             }`}
           />
-          Safe Mode (No Pixel)
+          <span className="truncate">Safe Mode (No Pixel)</span>
         </span>
         <span
-          className={`text-[11px] font-mono font-semibold ${
+          className={`text-[11px] font-mono font-semibold shrink-0 ml-1.5 ${
             appConfig.safeNoPixelMode
               ? 'text-emerald-700 dark:text-emerald-400'
               : 'text-slate-400 dark:text-slate-500'
@@ -1040,21 +1040,21 @@ function WorkspaceApp() {
           setMobileMenuOpen(false);
         }}
         title="Install permanent Gmail Self-View Blocker or mute self-views"
-        className={`w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+        className={`w-full inline-flex items-center justify-between px-2.5 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap cursor-pointer ${
           muteRemainingSec > 0
             ? 'bg-amber-50 dark:bg-amber-500/15 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700/70'
             : 'text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-800/70 hover:bg-slate-100 dark:hover:bg-slate-800 border-slate-200 dark:border-slate-700/80'
         }`}
       >
-        <span className="inline-flex items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
           <ShieldCheck
             className={`w-3.5 h-3.5 shrink-0 ${
               muteRemainingSec > 0 ? 'text-amber-600 dark:text-amber-400' : 'text-blue-700 dark:text-blue-400'
             }`}
           />
-          Self-View Blocker
+          <span className="truncate">Self-View Blocker</span>
         </span>
-        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+        <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 shrink-0 ml-1.5">
           {muteRemainingSec > 0
             ? `${Math.floor(muteRemainingSec / 60)}:${String(muteRemainingSec % 60).padStart(2, '0')}`
             : 'Setup'}
@@ -1062,8 +1062,8 @@ function WorkspaceApp() {
       </button>
 
       {/* Signed-in user account footer */}
-      <div className="pt-3 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+      <div className="pt-2 border-t border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2 min-w-0">
           <span
             aria-hidden="true"
             className="w-7 h-7 rounded-lg bg-slate-900 dark:bg-blue-600/20 border border-slate-800 dark:border-blue-500/30 text-white dark:text-blue-300 text-[11px] font-semibold flex items-center justify-center shrink-0 select-none"
@@ -1097,8 +1097,8 @@ function WorkspaceApp() {
     <MotionConfig reducedMotion="user">
       <div className="min-h-screen flex text-slate-900 dark:text-slate-100 transition-colors duration-200">
         {/* Desktop Sidebar */}
-        <aside className="hidden lg:flex lg:flex-col lg:w-64 lg:fixed lg:inset-y-0 bg-white/95 dark:bg-[#0B111E]/95 backdrop-blur-md border-r border-slate-200/90 dark:border-slate-800/90">
-          <div className="h-14 px-5 flex items-center border-b border-slate-200/80 dark:border-slate-800/80">
+        <aside className="hidden lg:flex lg:flex-col lg:w-56 xl:w-60 lg:fixed lg:inset-y-0 bg-white/95 dark:bg-[#0B111E]/95 backdrop-blur-md border-r border-slate-200/90 dark:border-slate-800/90">
+          <div className="h-12 xl:h-14 px-4 xl:px-5 flex items-center border-b border-slate-200/80 dark:border-slate-800/80 shrink-0">
             <button
               type="button"
               onClick={() => handleNavigate('overview')}
@@ -1110,7 +1110,7 @@ function WorkspaceApp() {
           </div>
 
           <div className="flex-1 overflow-y-auto">
-            <nav className="px-3 py-4 space-y-1" aria-label="Primary workspace navigation">
+            <nav className="sidebar-nav-list px-2.5 py-2.5 flex flex-col gap-0.5" aria-label="Primary workspace navigation">
               {visibleNavItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -1123,7 +1123,7 @@ function WorkspaceApp() {
                     key={item.id}
                     type="button"
                     onClick={() => handleNavigate(item.id)}
-                    className={`relative w-full flex items-center justify-between px-3 py-2 text-sm font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`relative w-full flex items-center justify-between px-2.5 py-1.5 text-[13px] font-medium rounded-lg transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active
                         ? 'text-blue-700 dark:text-blue-400'
                         : 'text-slate-600 dark:text-slate-400 hover:bg-slate-100/70 dark:hover:bg-slate-800/50 hover:text-slate-900 dark:hover:text-slate-100'
@@ -1237,8 +1237,8 @@ function WorkspaceApp() {
         </AnimatePresence>
 
         {/* Main Viewport */}
-        <div className="flex-1 lg:pl-64 flex flex-col min-w-0">
-          <header className="h-14 bg-white/85 dark:bg-[#0B111E]/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-30">
+        <div className="flex-1 lg:pl-56 xl:pl-60 flex flex-col min-w-0">
+          <header className="h-12 xl:h-14 bg-white/85 dark:bg-[#0B111E]/85 backdrop-blur-md border-b border-slate-200/80 dark:border-slate-800/80 px-4 sm:px-5 xl:px-7 flex items-center justify-between gap-4 sticky top-0 z-30">
             <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
@@ -1321,7 +1321,7 @@ function WorkspaceApp() {
             </div>
           </header>
 
-          <main className="flex-1 p-4 sm:p-6 lg:p-8 pb-24 lg:pb-8 max-w-7xl w-full mx-auto">
+          <main className="flex-1 p-4 sm:p-5 xl:p-7 pb-24 lg:pb-7 max-w-[1400px] w-full mx-auto">
             {/* Live Gmail Sending-Limit Warning Banner */}
             <AnimatePresence>
               {gmailQuota?.limitWarningActive && (

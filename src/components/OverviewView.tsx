@@ -121,11 +121,11 @@ export function OverviewView({
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-4 sm:space-y-5">
       {/* Crisp Editorial Workspace Context Row */}
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-3 pb-1">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-2.5">
         <div>
-          <h2 className="text-xl sm:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
+          <h2 className="text-lg sm:text-xl xl:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white text-balance">
             Outreach pulse
           </h2>
           <p className="mt-0.5 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center gap-x-2">
@@ -209,39 +209,43 @@ export function OverviewView({
         aria-label="Key tracking metrics"
         className="surface-card rounded-2xl overflow-hidden"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/90">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200/80 dark:bg-slate-800/90">
           {/* 1. Delivery & Bounces */}
           <button
             type="button"
             onMouseMove={handleKpiMouseMove}
             onClick={() => onNavigate('emails')}
-            className="kpi-cell group p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 cursor-pointer"
+            className="kpi-cell group flex flex-col justify-between p-4 xl:p-5 text-left bg-white/95 dark:bg-[#0D1422] hover:bg-slate-50/90 dark:hover:bg-slate-800/45 min-w-0 cursor-pointer"
           >
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Tracked &amp; delivery</p>
-              {hasGmailData && (
-                <span
-                  className={`text-[11px] font-mono tabular-nums font-medium ${
-                    totalFailed > 0
-                      ? 'text-red-600 dark:text-red-400'
-                      : 'text-emerald-700 dark:text-emerald-400'
-                  }`}
-                >
-                  {metrics.deliveryRate.toFixed(1)}% delivered
-                </span>
-              )}
+            <div className="relative z-10 w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Tracked &amp; delivery
+                </p>
+                {hasGmailData && (
+                  <span
+                    className={`text-[11px] font-mono tabular-nums font-medium whitespace-nowrap shrink-0 ${
+                      totalFailed > 0
+                        ? 'text-red-600 dark:text-red-400'
+                        : 'text-emerald-700 dark:text-emerald-400'
+                    }`}
+                  >
+                    {metrics.deliveryRate.toFixed(1)}% sent
+                  </span>
+                )}
+              </div>
+              <div className="mt-2.5 flex items-baseline gap-2">
+                <p className="text-2xl xl:text-[32px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                  <AnimatedCounter value={metrics.totalTracked} />
+                </p>
+                {totalFailed > 0 && (
+                  <span className="text-xs font-medium text-red-600 dark:text-red-400 font-mono tabular-nums whitespace-nowrap">
+                    {totalFailed} bounced
+                  </span>
+                )}
+              </div>
             </div>
-            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
-              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                <AnimatedCounter value={metrics.totalTracked} />
-              </p>
-              {totalFailed > 0 && (
-                <span className="text-xs font-medium text-red-600 dark:text-red-400 font-mono tabular-nums">
-                  {totalFailed} bounced
-                </span>
-              )}
-            </div>
-            <p className="relative z-10 mt-2.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            <p className="relative z-10 mt-3 text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {hasGmailData
                 ? `${metrics.sentConfirmed} sent · ${metrics.notSentCount} not sent`
                 : `Across ${data.campaigns.length} ${data.campaigns.length === 1 ? 'campaign' : 'campaigns'}`}
@@ -253,109 +257,125 @@ export function OverviewView({
             type="button"
             onMouseMove={handleKpiMouseMove}
             onClick={() => onNavigate('emails')}
-            className="kpi-cell group p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 cursor-pointer"
+            className="kpi-cell group flex flex-col justify-between p-4 xl:p-5 text-left bg-white/95 dark:bg-[#0D1422] hover:bg-slate-50/90 dark:hover:bg-slate-800/45 min-w-0 cursor-pointer"
           >
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
-              <span
-                className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
-                title={
-                  metrics.openedEmails > 0
-                    ? `${metrics.confirmedOpenedEmails} confirmed client · ${metrics.likelyOpenedEmails} likely client · ${metrics.autoOnlyOpenedEmails} auto-view only (${metrics.realOpenRate.toFixed(1)}% real client open rate)`
-                    : `${metrics.totalViews} total views`
-                }
-              >
-                {metrics.openedEmails > 0
-                  ? `${metrics.confirmedOpenedEmails + metrics.likelyOpenedEmails} real${
-                      metrics.autoOnlyOpenedEmails > 0 ? ` · ${metrics.autoOnlyOpenedEmails} auto` : ''
-                    }`
-                  : `${metrics.totalViews} views`}
-              </span>
-            </div>
-            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
-              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                <AnimatedCounter value={metrics.openedEmails} />
-              </p>
-              <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
-                <AnimatedCounter value={metrics.openRate} decimals={1} suffix="%" />
-              </span>
-              {metrics.autoOnlyOpenedEmails > 0 && (
-                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
-                  ({metrics.realOpenRate.toFixed(1)}% real)
+            <div className="relative z-10 w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Unique opens
+                </p>
+                <span
+                  className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0"
+                  title={
+                    metrics.openedEmails > 0
+                      ? `${metrics.confirmedOpenedEmails} confirmed client · ${metrics.likelyOpenedEmails} likely client · ${metrics.autoOnlyOpenedEmails} auto-view only (${metrics.realOpenRate.toFixed(1)}% real client open rate)`
+                      : `${metrics.totalViews} total views`
+                  }
+                >
+                  {metrics.openedEmails > 0
+                    ? metrics.autoOnlyOpenedEmails > 0
+                      ? `${metrics.realOpenRate.toFixed(1)}% real`
+                      : `${metrics.totalViews} views`
+                    : `${metrics.totalViews} views`}
                 </span>
-              )}
-            </div>
-            <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <motion.div
-                initial={{ scaleX: 0 }}
-                animate={{ scaleX: Math.min(1, metrics.openRate / 100) }}
-                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full w-full origin-left bg-emerald-600 dark:bg-emerald-400"
-              />
-            </div>
-            {metrics.openedEmails > 0 && (
-              <p className="relative z-10 mt-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
-                <span className="text-emerald-700 dark:text-emerald-400">
-                  {metrics.confirmedOpenedEmails} confirmed
+              </div>
+              <div className="mt-2.5 flex items-baseline gap-2">
+                <p className="text-2xl xl:text-[32px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                  <AnimatedCounter value={metrics.openedEmails} />
+                </p>
+                <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 font-mono tabular-nums whitespace-nowrap">
+                  <AnimatedCounter value={metrics.openRate} decimals={1} suffix="%" />
                 </span>
-                {' · '}
-                <span className="text-blue-700 dark:text-blue-400">
-                  {metrics.likelyOpenedEmails} likely
-                </span>
-                {metrics.autoOnlyOpenedEmails > 0 && (
+              </div>
+            </div>
+            <div className="relative z-10 mt-3 w-full space-y-2">
+              <div className="h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <motion.div
+                  initial={{ scaleX: 0 }}
+                  animate={{ scaleX: Math.min(1, metrics.openRate / 100) }}
+                  transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                  className="h-full w-full origin-left bg-emerald-600 dark:bg-emerald-400"
+                />
+              </div>
+              <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] font-mono tabular-nums leading-snug text-slate-500 dark:text-slate-400">
+                {metrics.openedEmails > 0 ? (
                   <>
-                    {' · '}
-                    <span className="text-amber-700 dark:text-amber-400">
-                      {metrics.autoOnlyOpenedEmails} auto
+                    <span className="text-emerald-700 dark:text-emerald-400 whitespace-nowrap">
+                      {metrics.confirmedOpenedEmails} confirmed
                     </span>
+                    <span aria-hidden="true">·</span>
+                    <span className="text-blue-700 dark:text-blue-400 whitespace-nowrap">
+                      {metrics.likelyOpenedEmails} likely
+                    </span>
+                    {metrics.autoOnlyOpenedEmails > 0 && (
+                      <>
+                        <span aria-hidden="true">·</span>
+                        <span className="text-amber-700 dark:text-amber-400 whitespace-nowrap">
+                          {metrics.autoOnlyOpenedEmails} auto
+                        </span>
+                      </>
+                    )}
                   </>
+                ) : (
+                  <span>No opens recorded yet</span>
                 )}
-              </p>
-            )}
+              </div>
+            </div>
           </button>
 
           {/* 3. Replies Received */}
           <div
             onMouseMove={handleKpiMouseMove}
-            className="kpi-cell p-5 sm:p-6"
+            className="kpi-cell flex flex-col justify-between p-4 xl:p-5 bg-white/95 dark:bg-[#0D1422] min-w-0"
           >
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Replies received</p>
-              {gmailConnected ? (
-                <button
-                  type="button"
-                  disabled={syncingReplies}
-                  onClick={() => void onSyncReplies()}
-                  className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 disabled:opacity-50 cursor-pointer"
-                >
-                  <RefreshCw className={`w-3 h-3 ${syncingReplies ? 'animate-spin' : ''}`} />
-                  {syncingReplies ? 'Syncing' : 'Sync'}
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => void onConnectGmail()}
-                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 cursor-pointer"
-                >
-                  {gmailPreviouslyLinked ? 'Re-sync Gmail' : 'Connect Gmail'}
-                </button>
-              )}
+            <div className="relative z-10 w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Replies received
+                </p>
+                {gmailConnected ? (
+                  <button
+                    type="button"
+                    disabled={syncingReplies}
+                    onClick={() => void onSyncReplies()}
+                    className="inline-flex items-center gap-1 text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 disabled:opacity-50 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw className={`w-3 h-3 ${syncingReplies ? 'animate-spin' : ''}`} />
+                    {syncingReplies ? 'Syncing' : 'Sync'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => void onConnectGmail()}
+                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    {gmailPreviouslyLinked ? 'Re-sync' : 'Connect Gmail'}
+                  </button>
+                )}
+              </div>
+              <div className="mt-2.5 flex items-baseline gap-2">
+                <p className="text-2xl xl:text-[32px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                  <AnimatedCounter value={metrics.repliedEmails} />
+                </p>
+                <span className="text-xs font-medium text-violet-700 dark:text-violet-400 font-mono tabular-nums whitespace-nowrap">
+                  <AnimatedCounter value={metrics.replyRate} decimals={1} suffix="%" />
+                </span>
+              </div>
             </div>
-            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
-              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                <AnimatedCounter value={metrics.repliedEmails} />
+            <div className="relative z-10 mt-3 w-full space-y-2">
+              <div className="h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <motion.div
+                  initial={{ scaleX: 0 }}
+                  animate={{ scaleX: Math.min(1, metrics.replyRate / 100) }}
+                  transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                  className="h-full w-full origin-left bg-violet-600 dark:bg-violet-400"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                {gmailConnected
+                  ? 'Live Gmail reply tracking'
+                  : 'Connect Gmail to sync replies'}
               </p>
-              <span className="text-xs font-medium text-violet-700 dark:text-violet-400 font-mono tabular-nums">
-                <AnimatedCounter value={metrics.replyRate} decimals={1} suffix="%" />
-              </span>
-            </div>
-            <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <motion.div
-                initial={{ scaleX: 0 }}
-                animate={{ scaleX: Math.min(1, metrics.replyRate / 100) }}
-                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full w-full origin-left bg-violet-600 dark:bg-violet-400"
-              />
             </div>
           </div>
 
@@ -364,27 +384,38 @@ export function OverviewView({
             type="button"
             onMouseMove={handleKpiMouseMove}
             onClick={() => onNavigate('links')}
-            className="kpi-cell group p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 cursor-pointer"
+            className="kpi-cell group flex flex-col justify-between p-4 xl:p-5 text-left bg-white/95 dark:bg-[#0D1422] hover:bg-slate-50/90 dark:hover:bg-slate-800/45 min-w-0 cursor-pointer"
           >
-            <div className="relative z-10 flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Link clicks</p>
-              <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600 dark:group-hover:text-blue-400" />
+            <div className="relative z-10 w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                  Link clicks
+                </p>
+                <ArrowRight className="w-3.5 h-3.5 text-slate-300 dark:text-slate-600 transition-transform duration-150 group-hover:translate-x-0.5 group-hover:text-blue-600 dark:group-hover:text-blue-400 shrink-0" />
+              </div>
+              <div className="mt-2.5 flex items-baseline gap-2">
+                <p className="text-2xl xl:text-[32px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                  <AnimatedCounter value={metrics.totalClicks} />
+                </p>
+                <span className="text-xs font-medium text-blue-700 dark:text-blue-400 font-mono tabular-nums whitespace-nowrap">
+                  <AnimatedCounter value={metrics.clickRate} decimals={1} suffix="% CTR" />
+                </span>
+              </div>
             </div>
-            <div className="relative z-10 mt-2.5 flex items-baseline gap-2.5">
-              <p className="text-3xl sm:text-[34px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-                <AnimatedCounter value={metrics.totalClicks} />
+            <div className="relative z-10 mt-3 w-full space-y-2">
+              <div className="h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
+                <motion.div
+                  initial={{ scaleX: 0 }}
+                  animate={{ scaleX: Math.min(1, metrics.clickRate / 100) }}
+                  transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
+                  className="h-full w-full origin-left bg-blue-600 dark:bg-sky-400"
+                />
+              </div>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+                {metrics.clickedEmails > 0
+                  ? `${metrics.clickedEmails} unique clicked`
+                  : 'Verified human link clicks'}
               </p>
-              <span className="text-xs font-medium text-blue-700 dark:text-blue-400 font-mono tabular-nums">
-                <AnimatedCounter value={metrics.clickRate} decimals={1} suffix="% CTR" />
-              </span>
-            </div>
-            <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
-              <motion.div
-                initial={{ scaleX: 0 }}
-                animate={{ scaleX: Math.min(1, metrics.clickRate / 100) }}
-                transition={{ duration: 0.45, ease: [0.16, 1, 0.3, 1] }}
-                className="h-full w-full origin-left bg-blue-600 dark:bg-sky-400"
-              />
             </div>
           </button>
         </div>

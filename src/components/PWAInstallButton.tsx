@@ -44,13 +44,13 @@ export function PWAInstallButton({ variant = 'header' }: PWAInstallButtonProps) 
         <button
           type="button"
           onClick={() => void handleClick()}
-          className="btn-press w-full inline-flex items-center justify-between px-3 py-2 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50/75 dark:bg-blue-500/15 hover:bg-blue-100/80 dark:hover:bg-blue-500/25 border border-blue-200/80 dark:border-blue-700/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
+          className="btn-press w-full inline-flex items-center justify-between px-2.5 py-1.5 text-xs font-medium text-blue-700 dark:text-blue-300 bg-blue-50/75 dark:bg-blue-500/15 hover:bg-blue-100/80 dark:hover:bg-blue-500/25 border border-blue-200/80 dark:border-blue-700/60 rounded-md transition-colors whitespace-nowrap cursor-pointer"
         >
-          <span className="inline-flex items-center gap-2">
+          <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
             <Smartphone className="w-3.5 h-3.5 shrink-0" />
-            Install Mobile App
+            <span className="truncate">Install Mobile App</span>
           </span>
-          <Download className="w-3.5 h-3.5 shrink-0 opacity-80" />
+          <Download className="w-3.5 h-3.5 shrink-0 opacity-80 ml-1.5" />
         </button>
       )}
 

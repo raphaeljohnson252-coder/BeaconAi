@@ -105,7 +105,7 @@ export function SidebarGlassVessel({
   const dropTravelY = Math.max(24, surfaceY - dropStartY + 2);
 
   return (
-    <div className="px-3 pt-2 pb-3">
+    <div className="sidebar-vessel-wrap px-3 pt-1.5 pb-2.5">
       <button
         type="button"
         onClick={() => {
@@ -113,13 +113,13 @@ export function SidebarGlassVessel({
           onInspectEmails();
         }}
         title="Tracked email reservoir — click to view all tracked emails"
-        className="group w-full text-left rounded-xl border border-slate-200/85 dark:border-slate-800/90 bg-slate-50/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-900 hover:border-blue-300/80 dark:hover:border-blue-500/40 transition-all duration-200 p-3 cursor-pointer focus:outline-none"
+        className="sidebar-vessel-card group w-full text-left rounded-xl border border-slate-200/85 dark:border-slate-800/90 bg-slate-50/75 dark:bg-slate-900/60 hover:bg-white dark:hover:bg-slate-900 hover:border-blue-300/80 dark:hover:border-blue-500/40 transition-all duration-200 p-2.5 cursor-pointer focus:outline-none"
       >
-        <div className="flex items-center justify-between gap-2 mb-1.5">
-          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200">
+        <div className="flex items-center justify-between gap-2 mb-1">
+          <span className="text-[11px] font-semibold text-slate-700 dark:text-slate-200 whitespace-nowrap">
             Tracker pulse
           </span>
-          <span className="text-[11px] font-mono tabular-nums text-blue-700 dark:text-sky-400 font-medium">
+          <span className="text-[11px] font-mono tabular-nums text-blue-700 dark:text-sky-400 font-medium whitespace-nowrap">
             {totalTracked} / {target}
           </span>
         </div>
@@ -128,7 +128,7 @@ export function SidebarGlassVessel({
         <div className="relative flex items-center justify-center">
           <svg
             viewBox="0 0 180 140"
-            className="w-full h-[126px] overflow-visible select-none"
+            className="sidebar-vessel-svg w-full overflow-visible select-none"
             aria-hidden="true"
           >
             <defs>

@@ -219,7 +219,7 @@ export function DailyGoalCard({
       className="surface-card rounded-2xl overflow-hidden"
     >
       {/* Header Row */}
-      <div className="px-5 py-4 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      <div className="px-4 sm:px-5 py-3 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div className="min-w-0">
           <div className="flex items-center gap-2">
             <Target className="w-4 h-4 text-blue-700 dark:text-sky-400 shrink-0" />
@@ -342,15 +342,13 @@ export function DailyGoalCard({
       {/* Main Content: Left Liquid Progress Orb + Right Structured Metrics & Flowing Conduit */}
       <div className="grid grid-cols-1 lg:grid-cols-12 divide-y lg:divide-y-0 lg:divide-x divide-slate-200/80 dark:divide-slate-800/80">
         {/* Left: Liquid Glass Orb with Concentric Progress Rings */}
-        <div className="lg:col-span-4 p-5 sm:p-6 flex flex-col items-center justify-center">
-          <div className="relative flex items-center justify-center">
+        <div className="lg:col-span-4 p-4 xl:p-5 flex flex-col items-center justify-center">
+          <div className="relative flex items-center justify-center w-[138px] h-[138px] xl:w-[158px] xl:h-[158px]">
             <svg
-              width={size}
-              height={size}
               viewBox={`0 0 ${size} ${size}`}
               role="img"
               aria-label={`Daily goal completion ${goalCompletionPct} percent, ${todayTrackedSent} of ${dailyGoal} emails sent today. Gmail 24-hour usage ${gmailUsagePct} percent of ${gmailDailyLimit} limit.`}
-              className="overflow-visible select-none"
+              className="w-full h-full overflow-visible select-none"
             >
               <defs>
                 {/* Spherical glass chamber clip */}
@@ -590,7 +588,7 @@ export function DailyGoalCard({
           </div>
 
           {/* Quiet Dual-Ring Legend (hairline color swatches, zero dots/pills) */}
-          <div className="mt-3.5 flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
+          <div className="mt-2.5 flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1 text-[11px] text-slate-500 dark:text-slate-400">
             <span className="inline-flex items-center gap-1.5">
               <span
                 className={`w-3.5 h-1 rounded-full ${
@@ -623,13 +621,13 @@ export function DailyGoalCard({
           {/* 3-Column Metric Row */}
           <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/80">
             {/* 1. Today's Progress */}
-            <div className="p-5">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Sent today</p>
-              <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
-                <span className="text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
+            <div className="p-4 xl:p-5 min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Sent today</p>
+              <div className="mt-1.5 flex items-baseline gap-1.5 font-mono tabular-nums">
+                <span className="text-xl xl:text-2xl font-semibold tracking-tight text-slate-900 dark:text-white">
                   <AnimatedCounter value={todayTrackedSent} />
                 </span>
-                <span className="text-xs text-slate-400 dark:text-slate-500">
+                <span className="text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">
                   / {dailyGoal.toLocaleString()}
                 </span>
               </div>
@@ -656,11 +654,11 @@ export function DailyGoalCard({
             </div>
 
             {/* 2. Goal vs Gmail Daily Limit */}
-            <div className="p-5">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Goal vs. Gmail limit</p>
-              <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
+            <div className="p-4 xl:p-5 min-w-0">
+              <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Goal vs. Gmail limit</p>
+              <div className="mt-1.5 flex items-baseline gap-1.5 font-mono tabular-nums">
                 <span
-                  className={`text-2xl font-semibold tracking-tight ${
+                  className={`text-xl xl:text-2xl font-semibold tracking-tight ${
                     goalExceedsLimit
                       ? 'text-red-600 dark:text-red-400'
                       : goalNearLimit
@@ -670,7 +668,7 @@ export function DailyGoalCard({
                 >
                   <AnimatedCounter value={goalVsLimitPct} suffix="%" />
                 </span>
-                <span className="text-xs text-slate-400 dark:text-slate-500">
+                <span className="text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">
                   of {gmailDailyLimit.toLocaleString()}
                 </span>
               </div>
@@ -692,9 +690,9 @@ export function DailyGoalCard({
             </div>
 
             {/* 3. Gmail 24h Capacity */}
-            <div className="p-5">
+            <div className="p-4 xl:p-5 min-w-0">
               <div className="flex items-center justify-between gap-2">
-                <p className="text-xs font-medium text-slate-500 dark:text-slate-400">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">
                   {gmailQuota ? 'Gmail 24h sent' : 'Est. Gmail 24h'}
                 </p>
                 {gmailConnected ? (
@@ -717,9 +715,9 @@ export function DailyGoalCard({
                   </button>
                 )}
               </div>
-              <div className="mt-2 flex items-baseline gap-1.5 font-mono tabular-nums">
+              <div className="mt-1.5 flex items-baseline gap-1.5 font-mono tabular-nums">
                 <span
-                  className={`text-2xl font-semibold tracking-tight ${
+                  className={`text-xl xl:text-2xl font-semibold tracking-tight ${
                     gmailCapWarning
                       ? 'text-red-600 dark:text-red-400'
                       : gmailCapNear
@@ -729,7 +727,7 @@ export function DailyGoalCard({
                 >
                   <AnimatedCounter value={gmailSent24h} />
                 </span>
-                <span className="text-xs text-slate-400 dark:text-slate-500">
+                <span className="text-xs text-slate-400 dark:text-slate-500 whitespace-nowrap">
                   / {gmailDailyLimit.toLocaleString()}
                 </span>
               </div>
@@ -748,7 +746,7 @@ export function DailyGoalCard({
           </div>
 
           {/* Bottom: Flowing Liquid Glass Conduit against Gmail Daily Limit */}
-          <div className="p-5 space-y-3">
+          <div className="p-4 xl:p-5 space-y-2.5">
             <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
               <span className="text-slate-700 dark:text-slate-200 font-medium">
                 Flow against Gmail daily limit

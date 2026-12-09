@@ -269,20 +269,22 @@ export function InsightsView({
         transition={{ duration: 0.24, ease: [0.16, 1, 0.3, 1] }}
         className="surface-card rounded-2xl overflow-hidden"
       >
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 divide-y sm:divide-y-0 sm:divide-x divide-slate-200/80 dark:divide-slate-800/90">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-px bg-slate-200/80 dark:bg-slate-800/90">
           <button
             type="button"
             onClick={() => setQueueTab('hot')}
-            className="p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors cursor-pointer"
+            className="flex flex-col justify-between p-4 xl:p-5 text-left bg-white/95 dark:bg-[#0D1422] hover:bg-slate-50/90 dark:hover:bg-slate-800/45 transition-colors min-w-0 cursor-pointer"
           >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Hot leads waiting</p>
-              <Flame className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Hot leads waiting</p>
+                <Flame className="w-3.5 h-3.5 text-amber-500 shrink-0" />
+              </div>
+              <p className="mt-2.5 text-2xl xl:text-3xl leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={hotLeads.length} />
+              </p>
             </div>
-            <p className="mt-2.5 text-3xl leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              <AnimatedCounter value={hotLeads.length} />
-            </p>
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400">
               2+ real opens or link click, no reply yet
             </p>
           </button>
@@ -290,29 +292,33 @@ export function InsightsView({
           <button
             type="button"
             onClick={() => setQueueTab('overdue')}
-            className="p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors cursor-pointer"
+            className="flex flex-col justify-between p-4 xl:p-5 text-left bg-white/95 dark:bg-[#0D1422] hover:bg-slate-50/90 dark:hover:bg-slate-800/45 transition-colors min-w-0 cursor-pointer"
           >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Overdue follow-ups</p>
-              <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Overdue follow-ups</p>
+                <Clock className="w-3.5 h-3.5 text-blue-600 dark:text-blue-400 shrink-0" />
+              </div>
+              <p className="mt-2.5 text-2xl xl:text-3xl leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                <AnimatedCounter value={overdueFollowUps.length} />
+              </p>
             </div>
-            <p className="mt-2.5 text-3xl leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              <AnimatedCounter value={overdueFollowUps.length} />
-            </p>
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
+            <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400">
               Sent 3+ days ago with 0 replies
             </p>
           </button>
 
-          <div className="p-5 sm:p-6">
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Peak open hour (WAT)</p>
-              <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+          <div className="flex flex-col justify-between p-4 xl:p-5 bg-white/95 dark:bg-[#0D1422] min-w-0">
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Peak open hour (WAT)</p>
+                <TrendingUp className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" />
+              </div>
+              <p className="mt-2.5 text-2xl leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
+                {peakHour ? formatHourLabel(peakHour.hour) : '—'}
+              </p>
             </div>
-            <p className="mt-2.5 text-2xl sm:text-[26px] leading-none font-semibold tracking-tight text-slate-900 dark:text-white font-mono tabular-nums">
-              {peakHour ? formatHourLabel(peakHour.hour) : '—'}
-            </p>
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {peakHour
                 ? `${peakHour.opens} opens · ${peakHour.clicks} clicks`
                 : 'Appears once opens arrive'}
@@ -323,20 +329,22 @@ export function InsightsView({
             type="button"
             disabled={!topCampaign}
             onClick={() => topCampaign && onInspectCampaign(topCampaign.name)}
-            className="p-5 sm:p-6 text-left hover:bg-slate-50/70 dark:hover:bg-slate-800/30 transition-colors cursor-pointer disabled:cursor-default"
+            className="flex flex-col justify-between p-4 xl:p-5 text-left bg-white/95 dark:bg-[#0D1422] hover:bg-slate-50/90 dark:hover:bg-slate-800/45 transition-colors min-w-0 cursor-pointer disabled:cursor-default"
           >
-            <div className="flex items-center justify-between gap-2">
-              <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Top campaign</p>
-              {topCampaign && (
-                <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-medium">
-                  {topCampaign.openRate.toFixed(0)}% open
-                </span>
-              )}
+            <div className="w-full">
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-xs font-medium text-slate-500 dark:text-slate-400 whitespace-nowrap">Top campaign</p>
+                {topCampaign && (
+                  <span className="text-[11px] font-mono tabular-nums text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap shrink-0">
+                    {topCampaign.openRate.toFixed(0)}% open
+                  </span>
+                )}
+              </div>
+              <p className="mt-2.5 text-base xl:text-lg leading-snug font-semibold tracking-tight text-slate-900 dark:text-white truncate">
+                {topCampaign ? topCampaign.name : '—'}
+              </p>
             </div>
-            <p className="mt-2.5 text-lg leading-snug font-semibold tracking-tight text-slate-900 dark:text-white truncate">
-              {topCampaign ? topCampaign.name : '—'}
-            </p>
-            <p className="mt-2 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
+            <p className="mt-2.5 text-xs text-slate-500 dark:text-slate-400 font-mono tabular-nums">
               {topCampaign
                 ? `${topCampaign.sent} sent · ${topCampaign.replied} replies`
                 : 'No campaigns yet'}
