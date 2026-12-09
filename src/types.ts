@@ -61,6 +61,10 @@ export interface GmailQuotaStatus {
   lastSyncedAt: string;
 }
 
+export type OpenViewConfidence = 'confirmed' | 'likely' | 'auto' | 'self' | 'test';
+
+export type EmailViewConfidence = 'confirmed' | 'likely' | 'auto' | 'none';
+
 export interface OpenEvent {
   id: string;
   timestamp: string;
@@ -70,6 +74,8 @@ export interface OpenEvent {
   isSelfPreview: boolean;
   isTest: boolean;
   ipHash: string;
+  confidence?: OpenViewConfidence;
+  confidenceReason?: string;
 }
 
 export interface ClickEvent {
@@ -122,6 +128,13 @@ export interface TrackedEmailComputed extends TrackedEmail {
   validOpenCount: number;
   uniqueViewerCount: number;
   proxyOpenCount: number;
+  confirmedOpenCount: number;
+  likelyOpenCount: number;
+  autoPreloadCount: number;
+  appleAutoPreloadCount: number;
+  viewConfidence: EmailViewConfidence;
+  viewConfidenceLabel: string;
+  viewConfidenceReason: string;
   totalClickCount: number;
   replies: EmailReply[];
   replyCount: number;
@@ -155,6 +168,8 @@ export interface ActivityItem {
   device: DeviceCategory;
   isProxy?: boolean;
   isTest?: boolean;
+  viewConfidence?: OpenViewConfidence;
+  viewConfidenceReason?: string;
   linkLabel?: string;
   destinationUrl?: string;
   replySnippet?: string;
@@ -183,7 +198,14 @@ export interface DashboardMetrics {
   deliveryRate: number;
   openedEmails: number;
   openRate: number;
+  confirmedOpenedEmails: number;
+  likelyOpenedEmails: number;
+  autoOnlyOpenedEmails: number;
+  realOpenRate: number;
   totalViews: number;
+  confirmedViews: number;
+  likelyViews: number;
+  autoPreloadViews: number;
   proxyViews: number;
   clickedEmails: number;
   totalClicks: number;

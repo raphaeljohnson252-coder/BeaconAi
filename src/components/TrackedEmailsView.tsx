@@ -14,10 +14,11 @@ import {
   Mail,
   Plus,
   Search,
+  ShieldCheck,
   X,
   Zap,
 } from 'lucide-react';
-import type { TrackedEmailComputed, WorkShift } from '../types';
+import type { EmailViewConfidence, TrackedEmailComputed, WorkShift } from '../types';
 import { copyToClipboard, formatRelativeTime, formatSourceLabel } from '../lib/format';
 import { formatShiftShortName } from '../lib/shifts';
 
@@ -36,6 +37,7 @@ interface TrackedEmailsViewProps {
 }
 
 type StatusFilter = 'all' | 'opened' | 'replied' | 'bounced' | 'not_sent' | 'unopened';
+type ConfidenceFilter = 'all' | 'real' | EmailViewConfidence;
 
 const PAGE_SIZE = 50;
 
@@ -54,6 +56,7 @@ export function TrackedEmailsView({
 }: TrackedEmailsViewProps) {
   const [search, setSearch] = useState('');
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all');
+  const [confidenceFilter, setConfidenceFilter] = useState<ConfidenceFilter>('all');
   const [campaignFilter, setCampaignFilter] = useState<string>(initialCampaignFilter || 'all');
   const [page, setPage] = useState(1);
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -67,14 +70,34 @@ export function TrackedEmailsView({
 
   useEffect(() => {
     setPage(1);
-  }, [search, statusFilter, campaignFilter, shiftFilter]);
+  }, [search, statusFilter, confidenceFilter, campaignFilter, shiftFilter]);
 
   const statusCounts = useMemo(() => {
-    const counts = { all: 0, opened: 0, replied: 0, bounced: 0, not_sent: 0, unopened: 0 };
+    const counts = {
+      all: 0,
+      opened: 0,
+      replied: 0,
+      bounced: 0,
+      not_sent: 0,
+      unopened: 0,
+      confirmed: 0,
+      likely: 0,
+      auto: 0,
+      real: 0,
+    };
     for (const email of emails) {
       if (campaignFilter !== 'all' && email.campaign !== campaignFilter) continue;
       if (shiftFilter !== 'all' && email.shift !== shiftFilter) continue;
       counts.all += 1;
+      if (email.viewConfidence === 'confirmed') {
+        counts.confirmed += 1;
+        counts.real += 1;
+      } else if (email.viewConfidence === 'likely') {
+        counts.likely += 1;
+        counts.real += 1;
+      } else if (email.viewConfidence === 'auto') {
+        counts.auto += 1;
+      }
       if (email.delivery.status === 'bounced' || email.delivery.status === 'rate_limited') {
         counts.bounced += 1;
       } else if (email.delivery.status === 'not_sent') {
@@ -98,6 +121,11 @@ export function TrackedEmailsView({
     const q = search.trim().toLowerCase();
     return emails.filter((email) => {
       if (shiftFilter !== 'all' && email.shift !== shiftFilter) return false;
+      if (confidenceFilter === 'real') {
+        if (email.viewConfidence !== 'confirmed' && email.viewConfidence !== 'likely') return false;
+      } else if (confidenceFilter !== 'all' && email.viewConfidence !== confidenceFilter) {
+        return false;
+      }
       if (statusFilter === 'replied' && email.replyCount === 0) return false;
       if (
         statusFilter === 'opened' &&
@@ -136,10 +164,11 @@ export function TrackedEmailsView({
         email.subject.toLowerCase().includes(q) ||
         email.campaign.toLowerCase().includes(q) ||
         email.shiftDateLabel.toLowerCase().includes(q) ||
+        email.viewConfidenceLabel.toLowerCase().includes(q) ||
         (email.delivery.bounce?.smtpCode || '').toLowerCase().includes(q)
       );
     });
-  }, [emails, search, statusFilter, campaignFilter, shiftFilter]);
+  }, [emails, search, statusFilter, confidenceFilter, campaignFilter, shiftFilter]);
 
   const totalPages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -211,122 +240,180 @@ export function TrackedEmailsView({
       )}
 
       {/* Filter Toolbar */}
-      <div className="surface-card rounded-2xl p-4 flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1 min-w-0">
-          <div className="relative flex-1 min-w-[220px] max-w-sm">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search recipient, subject, SMTP code..."
-              aria-label="Search tracked emails"
-              className="w-full pl-9 pr-8 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500 transition-colors"
-            />
-            {search && (
-              <button
-                type="button"
-                onClick={() => setSearch('')}
-                aria-label="Clear search"
-                className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+      <div className="surface-card rounded-2xl p-4 space-y-3">
+        <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center gap-2.5 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-[220px] max-w-sm">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search recipient, subject, SMTP code..."
+                aria-label="Search tracked emails"
+                className="w-full pl-9 pr-8 py-1.5 text-sm bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500 transition-colors"
+              />
+              {search && (
+                <button
+                  type="button"
+                  onClick={() => setSearch('')}
+                  aria-label="Clear search"
+                  className="absolute right-2 top-1/2 -translate-y-1/2 p-0.5 text-slate-400 hover:text-slate-700 dark:hover:text-slate-200 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
+
+            <div
+              role="group"
+              aria-label="Filter by delivery or engagement status"
+              className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg self-start overflow-x-auto max-w-full"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All', count: statusCounts.all },
+                  { id: 'opened', label: 'Opened', count: statusCounts.opened },
+                  { id: 'replied', label: 'Replied', count: statusCounts.replied },
+                  { id: 'bounced', label: 'Bounced', count: statusCounts.bounced },
+                  { id: 'not_sent', label: 'Not Sent', count: statusCounts.not_sent },
+                  { id: 'unopened', label: 'Unopened', count: statusCounts.unopened },
+                ] as const
+              ).map((tab) => {
+                const active = statusFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStatusFilter(tab.id)}
+                    className={`relative px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                      active
+                        ? 'text-slate-900 dark:text-white'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    {active && (
+                      <motion.span
+                        layoutId="emailsFilterActiveBg"
+                        transition={{ type: 'spring', stiffness: 460, damping: 36 }}
+                        className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
+                      />
+                    )}
+                    <span className="relative z-10">{tab.label}</span>
+                    <span
+                      className={`relative z-10 text-[11px] font-mono tabular-nums ${
+                        tab.id === 'bounced' && tab.count > 0
+                          ? 'text-red-600 dark:text-red-400 font-semibold'
+                          : tab.id === 'not_sent' && tab.count > 0
+                            ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                            : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <select
+              value={shiftFilter}
+              onChange={(e) => onShiftFilterChange(e.target.value as 'all' | WorkShift)}
+              aria-label="Filter by Lagos work shift"
+              className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
+            >
+              <option value="all">All shifts (WAT)</option>
+              <option value="day">Day Shift · 3–6 PM</option>
+              <option value="night">Night Shift · 11 PM–2 AM</option>
+              <option value="off">Off-hours</option>
+            </select>
+
+            {campaigns.length > 0 && (
+              <select
+                value={campaignFilter}
+                onChange={(e) => setCampaignFilter(e.target.value)}
+                aria-label="Filter by campaign"
+                className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
               >
-                <X className="w-3.5 h-3.5" />
-              </button>
+                <option value="all">All campaigns ({campaigns.length})</option>
+                {campaigns.map((c) => (
+                  <option key={c} value={c}>
+                    {c}
+                  </option>
+                ))}
+              </select>
             )}
           </div>
 
-          <div
-            role="group"
-            aria-label="Filter by delivery or engagement status"
-            className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg self-start overflow-x-auto max-w-full"
-          >
-            {(
-              [
-                { id: 'all', label: 'All', count: statusCounts.all },
-                { id: 'opened', label: 'Opened', count: statusCounts.opened },
-                { id: 'replied', label: 'Replied', count: statusCounts.replied },
-                { id: 'bounced', label: 'Bounced', count: statusCounts.bounced },
-                { id: 'not_sent', label: 'Not Sent', count: statusCounts.not_sent },
-                { id: 'unopened', label: 'Unopened', count: statusCounts.unopened },
-              ] as const
-            ).map((tab) => {
-              const active = statusFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setStatusFilter(tab.id)}
-                  className={`relative px-2.5 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
-                    active
-                      ? 'text-slate-900 dark:text-white'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
-                  }`}
-                >
-                  {active && (
-                    <motion.span
-                      layoutId="emailsFilterActiveBg"
-                      transition={{ type: 'spring', stiffness: 460, damping: 36 }}
-                      className="absolute inset-0 bg-white dark:bg-slate-900 rounded-md shadow-xs pointer-events-none"
-                    />
-                  )}
-                  <span className="relative z-10">{tab.label}</span>
-                  <span
-                    className={`relative z-10 text-[11px] font-mono tabular-nums ${
-                      tab.id === 'bounced' && tab.count > 0
-                        ? 'text-red-600 dark:text-red-400 font-semibold'
-                        : tab.id === 'not_sent' && tab.count > 0
-                          ? 'text-amber-700 dark:text-amber-400 font-semibold'
-                          : 'text-slate-400 dark:text-slate-500'
-                    }`}
-                  >
-                    {tab.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-
-          <select
-            value={shiftFilter}
-            onChange={(e) => onShiftFilterChange(e.target.value as 'all' | WorkShift)}
-            aria-label="Filter by Lagos work shift"
-            className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
-          >
-            <option value="all">All shifts (WAT)</option>
-            <option value="day">Day Shift · 3–6 PM</option>
-            <option value="night">Night Shift · 11 PM–2 AM</option>
-            <option value="off">Off-hours</option>
-          </select>
-
-          {campaigns.length > 0 && (
-            <select
-              value={campaignFilter}
-              onChange={(e) => setCampaignFilter(e.target.value)}
-              aria-label="Filter by campaign"
-              className="px-2.5 py-1.5 text-xs font-medium bg-white dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-lg text-slate-700 dark:text-slate-200 focus:outline-none focus:ring-2 focus:ring-blue-700/20 focus:border-blue-700 dark:focus:border-blue-500"
+          <div className="flex items-center justify-between xl:justify-end gap-2 shrink-0">
+            <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+              {filtered.length} {filtered.length === 1 ? 'email' : 'emails'}
+            </span>
+            <button
+              type="button"
+              onClick={() => onExportCsv(filtered)}
+              className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <option value="all">All campaigns ({campaigns.length})</option>
-              {campaigns.map((c) => (
-                <option key={c} value={c}>
-                  {c}
-                </option>
-              ))}
-            </select>
-          )}
+              <Download className="w-3.5 h-3.5" />
+              Export CSV
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center justify-between xl:justify-end gap-2 shrink-0">
-          <span className="text-xs font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-            {filtered.length} {filtered.length === 1 ? 'email' : 'emails'}
-          </span>
-          <button
-            type="button"
-            onClick={() => onExportCsv(filtered)}
-            className="btn-press inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-white dark:bg-slate-800 border border-slate-300 dark:border-slate-700 hover:bg-slate-50 dark:hover:bg-slate-700/80 rounded-lg whitespace-nowrap shrink-0 cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            Export CSV
-          </button>
+        {/* Viewer Confidence Filter Strip (Real Client vs. Likely vs. Apple/Proxy Auto-views) */}
+        <div className="pt-2.5 border-t border-slate-200/70 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-2.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+              Viewer quality:
+            </span>
+            <div
+              role="group"
+              aria-label="Filter by viewer confidence"
+              className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 rounded-lg overflow-x-auto max-w-full"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All views', count: statusCounts.all },
+                  { id: 'real', label: 'Real client only', count: statusCounts.real },
+                  { id: 'confirmed', label: 'Confirmed', count: statusCounts.confirmed },
+                  { id: 'likely', label: 'Likely', count: statusCounts.likely },
+                  { id: 'auto', label: 'Auto-view (Apple / Proxy)', count: statusCounts.auto },
+                ] as const
+              ).map((opt) => {
+                const active = confidenceFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setConfidenceFilter(opt.id)}
+                    className={`px-2.5 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                      active
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    <span>{opt.label}</span>
+                    <span
+                      className={`font-mono tabular-nums ${
+                        opt.id === 'confirmed' && opt.count > 0
+                          ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
+                          : opt.id === 'likely' && opt.count > 0
+                            ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                            : opt.id === 'auto' && opt.count > 0
+                              ? 'text-amber-700 dark:text-amber-400 font-semibold'
+                              : 'text-slate-400 dark:text-slate-500'
+                      }`}
+                    >
+                      {opt.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+            Confirmed = reply, link click, or direct device · Likely = timed Gmail proxy · Auto = Apple MPP / cache
+          </p>
         </div>
       </div>
 
@@ -358,6 +445,7 @@ export function TrackedEmailsView({
               onClick={() => {
                 setSearch('');
                 setStatusFilter('all');
+                setConfidenceFilter('all');
                 setCampaignFilter('all');
                 onShiftFilterChange('all');
               }}
@@ -437,11 +525,32 @@ export function TrackedEmailsView({
                           {email.totalClickCount} clicks
                         </span>
                       ) : email.validOpenCount > 0 ? (
-                        <span className="font-semibold text-emerald-700 dark:text-emerald-400">
+                        <span className="font-semibold text-slate-800 dark:text-slate-200">
                           {email.validOpenCount} views
                         </span>
                       ) : (
                         <span className="text-slate-500 dark:text-slate-400">Unopened</span>
+                      )}
+
+                      {email.viewConfidence !== 'none' && (
+                        <>
+                          <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                          <span
+                            title={email.viewConfidenceReason}
+                            className={`inline-flex items-center gap-1 font-medium ${
+                              email.viewConfidence === 'confirmed'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : email.viewConfidence === 'likely'
+                                  ? 'text-blue-700 dark:text-blue-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {email.viewConfidence === 'confirmed' && (
+                              <ShieldCheck className="w-3 h-3 shrink-0" />
+                            )}
+                            {email.viewConfidenceLabel}
+                          </span>
+                        </>
                       )}
 
                       <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
@@ -556,8 +665,8 @@ export function TrackedEmailsView({
                         )}
                       </td>
 
-                      {/* Engagement Column */}
-                      <td className="py-2.5 px-4 whitespace-nowrap">
+                      {/* Engagement & View Confidence Column */}
+                      <td className="py-2.5 px-4 whitespace-nowrap" title={email.viewConfidenceReason}>
                         {email.replyCount > 0 ? (
                           <span className="text-xs font-semibold text-violet-700 dark:text-violet-400">
                             Replied ({email.replyCount})
@@ -565,13 +674,34 @@ export function TrackedEmailsView({
                         ) : email.totalClickCount > 0 ? (
                           <span className="text-xs font-semibold text-blue-700 dark:text-blue-400">Clicked</span>
                         ) : email.validOpenCount > 0 ? (
-                          <span className="text-xs font-semibold text-emerald-700 dark:text-emerald-400">Opened</span>
+                          <span
+                            className={`text-xs font-semibold ${
+                              email.viewConfidence === 'auto'
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : email.viewConfidence === 'likely'
+                                  ? 'text-blue-700 dark:text-blue-400'
+                                  : 'text-emerald-700 dark:text-emerald-400'
+                            }`}
+                          >
+                            {email.viewConfidence === 'auto' ? 'Auto-preloaded' : 'Opened'}
+                          </span>
                         ) : (
                           <span className="text-xs text-slate-500 dark:text-slate-400">Unopened</span>
                         )}
-                        {email.proxyOpenCount > 0 && (
-                          <span className="block text-[11px] text-amber-700 dark:text-amber-400">
-                            {email.proxyOpenCount} via proxy
+                        {email.viewConfidence !== 'none' && (
+                          <span
+                            className={`flex items-center gap-1 text-[11px] font-medium ${
+                              email.viewConfidence === 'confirmed'
+                                ? 'text-emerald-700 dark:text-emerald-400'
+                                : email.viewConfidence === 'likely'
+                                  ? 'text-blue-700 dark:text-blue-400'
+                                  : 'text-amber-700 dark:text-amber-400'
+                            }`}
+                          >
+                            {email.viewConfidence === 'confirmed' && (
+                              <ShieldCheck className="w-3 h-3 shrink-0" />
+                            )}
+                            {email.viewConfidenceLabel}
                           </span>
                         )}
                       </td>
@@ -580,11 +710,17 @@ export function TrackedEmailsView({
                         <span className="text-xs sm:text-sm font-medium text-slate-900 dark:text-slate-100">
                           {email.validOpenCount}
                         </span>
-                        {email.uniqueViewerCount > 0 && (
+                        {email.autoPreloadCount > 0 ? (
+                          <span className="block text-[11px] text-slate-500 dark:text-slate-400">
+                            {email.confirmedOpenCount + email.likelyOpenCount > 0
+                              ? `${email.confirmedOpenCount + email.likelyOpenCount} real · ${email.autoPreloadCount} auto`
+                              : `${email.autoPreloadCount} auto-view`}
+                          </span>
+                        ) : email.uniqueViewerCount > 0 ? (
                           <span className="block text-[11px] text-slate-500 dark:text-slate-400">
                             {email.uniqueViewerCount} unique
                           </span>
-                        )}
+                        ) : null}
                       </td>
 
                       <td className="py-2.5 px-4 text-right font-mono tabular-nums text-xs sm:text-sm whitespace-nowrap text-slate-900 dark:text-slate-100">

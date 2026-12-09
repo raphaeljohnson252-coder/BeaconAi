@@ -12,6 +12,7 @@ import {
   TRANSPARENT_PNG,
   validateStealthPixelHtml,
 } from '../api/index.ts';
+import { classifyEmailViews, getOpenConfidenceBadgeMeta } from '../src/lib/viewConfidence.ts';
 
 type Row = Record<string, unknown>;
 
@@ -947,7 +948,153 @@ async function runTests(): Promise<void> {
     });
     assert.equal(revokedAdminRes.status, 403, 'Revoked user must immediately lose admin access');
 
-    console.log('ALL 11 AUDIT, REGRESSION, RELIABILITY & ADMIN RBAC TESTS PASSED (100% GREEN)');
+    // -----------------------------------------------------------------------
+    // TEST 12: View Confidence Classification (Confirmed / Likely / Auto-view)
+    // -----------------------------------------------------------------------
+    // 12a. Expanded Apple MPP & generic image proxy User-Agent parsing
+    const appleMppWebkit = parseUserAgent(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko)'
+    );
+    assert.equal(appleMppWebkit.client, 'Apple Mail Privacy Proxy');
+    assert.equal(appleMppWebkit.isProxy, true);
+
+    const realSafari = parseUserAgent(
+      'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+    );
+    assert.equal(realSafari.client, 'Apple Safari');
+    assert.equal(realSafari.isProxy, false);
+
+    const genericProxy = parseUserAgent('Camo Asset Proxy 2.3.0');
+    assert.equal(genericProxy.client, 'Mail Image Proxy');
+    assert.equal(genericProxy.isProxy, true);
+
+    const sentIso = '2026-12-09T10:00:00.000Z';
+
+    // 12b. Apple MPP open only -> Auto-view (Apple)
+    const appleOnly = classifyEmailViews({
+      createdAt: sentIso,
+      opens: [
+        {
+          id: 'ev_apple_1',
+          timestamp: '2026-12-09T10:05:00.000Z',
+          ipHash: 'h1',
+          device: 'Proxy',
+          client: 'Apple Mail Privacy Proxy',
+          isProxy: true,
+          isSelfPreview: false,
+          isTest: false,
+        },
+      ],
+      links: [],
+      replies: [],
+    });
+    assert.equal(appleOnly.viewConfidence, 'auto');
+    assert.equal(appleOnly.viewConfidenceLabel, 'Auto-view (Apple)');
+    assert.equal(appleOnly.autoPreloadCount, 1);
+    assert.equal(appleOnly.appleAutoPreloadCount, 1);
+    assert.equal(appleOnly.confirmedOpenCount, 0);
+    assert.equal(appleOnly.likelyOpenCount, 0);
+    assert.equal(
+      getOpenConfidenceBadgeMeta(appleOnly.classifiedOpens[0].confidence, appleOnly.classifiedOpens[0].client).label,
+      'Auto-view · Apple'
+    );
+
+    // 12c. Single Gmail Image Proxy hit 15s after send -> Auto-view (Proxy)
+    const instantProxy = classifyEmailViews({
+      createdAt: sentIso,
+      opens: [
+        {
+          id: 'ev_gmail_fast',
+          timestamp: '2026-12-09T10:00:15.000Z',
+          ipHash: 'h2',
+          device: 'Proxy',
+          client: 'Gmail Image Proxy',
+          isProxy: true,
+          isSelfPreview: false,
+          isTest: false,
+        },
+      ],
+      links: [],
+      replies: [],
+    });
+    assert.equal(instantProxy.viewConfidence, 'auto');
+    assert.equal(instantProxy.viewConfidenceLabel, 'Auto-view (Proxy)');
+    assert.equal(instantProxy.autoPreloadCount, 1);
+    assert.equal(instantProxy.appleAutoPreloadCount, 0);
+
+    // 12d. Gmail Image Proxy open 10 minutes after send -> Likely client
+    const timedGmail = classifyEmailViews({
+      createdAt: sentIso,
+      opens: [
+        {
+          id: 'ev_gmail_later',
+          timestamp: '2026-12-09T10:10:00.000Z',
+          ipHash: 'h3',
+          device: 'Proxy',
+          client: 'Gmail Image Proxy',
+          isProxy: true,
+          isSelfPreview: false,
+          isTest: false,
+        },
+      ],
+      links: [],
+      replies: [],
+    });
+    assert.equal(timedGmail.viewConfidence, 'likely');
+    assert.equal(timedGmail.viewConfidenceLabel, 'Likely client');
+    assert.equal(timedGmail.likelyOpenCount, 1);
+
+    // 12e. Direct non-proxy open (Outlook / iOS) -> Confirmed client
+    const directOpen = classifyEmailViews({
+      createdAt: sentIso,
+      opens: [
+        {
+          id: 'ev_direct_1',
+          timestamp: '2026-12-09T10:04:00.000Z',
+          ipHash: 'h4',
+          device: 'Mobile',
+          client: 'iOS Mail / Safari',
+          isProxy: false,
+          isSelfPreview: false,
+          isTest: false,
+        },
+      ],
+      links: [],
+      replies: [],
+    });
+    assert.equal(directOpen.viewConfidence, 'confirmed');
+    assert.equal(directOpen.viewConfidenceLabel, 'Confirmed client');
+    assert.equal(directOpen.confirmedOpenCount, 1);
+
+    // 12f. Apple MPP auto-preload + recipient link click -> upgrades overall verdict to Confirmed client
+    const applePlusClick = classifyEmailViews({
+      createdAt: sentIso,
+      opens: appleOnly.classifiedOpens,
+      links: [
+        {
+          id: 'lnk_1',
+          token: 'ltok_1',
+          label: 'Portfolio',
+          destinationUrl: 'https://example.com/work',
+          createdAt: sentIso,
+          clicks: [
+            {
+              id: 'clk_1',
+              timestamp: '2026-12-09T10:12:00.000Z',
+              ipHash: 'h5',
+              device: 'Mobile',
+              client: 'iOS Mail / Safari',
+            },
+          ],
+        },
+      ],
+      replies: [],
+    });
+    assert.equal(applePlusClick.viewConfidence, 'confirmed');
+    assert.equal(applePlusClick.viewConfidenceLabel, 'Confirmed client');
+    assert.equal(applePlusClick.autoPreloadCount, 1);
+
+    console.log('ALL 12 AUDIT, REGRESSION, RELIABILITY, ADMIN RBAC & VIEW CONFIDENCE TESTS PASSED (100% GREEN)');
   } finally {
     await new Promise<void>((resolve) => server.close(() => resolve()));
   }

@@ -33,6 +33,7 @@ import {
   classifyLagosShift,
   formatShiftCsvLabel,
 } from './shifts';
+import { classifyEmailViews } from './viewConfidence';
 
 export interface UserProfileRecord {
   uid: string;
@@ -533,10 +534,26 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
   const pixelUrl = `${baseUrl}/i/${email.token}.png`;
   const pixelHtml = `<img src="${pixelUrl}" width="2" height="2" alt="" border="0" style="display:block;border:0;outline:none;text-decoration:none;" />`;
 
-  const validOpens = email.opens.filter((o) => !o.isSelfPreview);
+  const replies = email.replies || [];
+  const baseDelivery: EmailDeliveryRecord = email.delivery || {
+    status: 'unknown',
+    sentAt: null,
+    gmailMessageId: null,
+    bounce: null,
+  };
+
+  const confidenceSummary = classifyEmailViews({
+    createdAt: email.createdAt,
+    sentAt: baseDelivery.sentAt,
+    opens: email.opens,
+    links: email.links,
+    replies,
+  });
+
+  const classifiedOpens = confidenceSummary.classifiedOpens;
+  const validOpens = classifiedOpens.filter((o) => !o.isSelfPreview);
   const proxyOpenCount = validOpens.filter((o) => o.isProxy).length;
   const uniqueViewerSet = new Set(validOpens.map((o) => `${o.ipHash}:${o.client}`));
-  const replies = email.replies || [];
 
   const computedLinks = email.links.map((link) => {
     const trackedUrl = `${baseUrl}/c/${link.token}`;
@@ -554,7 +571,7 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
   const lastOpenedAt = validOpens.length > 0 ? validOpens[validOpens.length - 1].timestamp : null;
   const lastRepliedAt = replies.length > 0 ? replies[replies.length - 1].timestamp : null;
 
-  const baseDelivery: EmailDeliveryRecord = email.delivery || {
+  const resolvedDelivery: EmailDeliveryRecord = email.delivery || {
     status: validOpens.length > 0 || totalClickCount > 0 || replies.length > 0 ? 'sent' : 'unknown',
     sentAt: validOpens.length > 0 || totalClickCount > 0 || replies.length > 0 ? email.createdAt : null,
     gmailMessageId: null,
@@ -563,10 +580,10 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
 
   // If the email already has verified opens, clicks, or replies, it definitely sent
   const delivery: EmailDeliveryRecord =
-    baseDelivery.status === 'not_sent' &&
+    resolvedDelivery.status === 'not_sent' &&
     (validOpens.length > 0 || totalClickCount > 0 || replies.length > 0)
-      ? { ...baseDelivery, status: 'sent', sentAt: email.createdAt }
-      : baseDelivery;
+      ? { ...resolvedDelivery, status: 'sent', sentAt: email.createdAt }
+      : resolvedDelivery;
 
   const status: TrackedEmailComputed['status'] =
     delivery.status === 'rate_limited'
@@ -599,12 +616,20 @@ export function computeSingleEmail(email: TrackedEmail, baseUrl: string): Tracke
 
   return {
     ...email,
+    opens: classifiedOpens,
     pixelUrl,
     pixelHtml,
     musePrompt,
     validOpenCount: validOpens.length,
     uniqueViewerCount: uniqueViewerSet.size,
     proxyOpenCount,
+    confirmedOpenCount: confidenceSummary.confirmedOpenCount,
+    likelyOpenCount: confidenceSummary.likelyOpenCount,
+    autoPreloadCount: confidenceSummary.autoPreloadCount,
+    appleAutoPreloadCount: confidenceSummary.appleAutoPreloadCount,
+    viewConfidence: confidenceSummary.viewConfidence,
+    viewConfidenceLabel: confidenceSummary.viewConfidenceLabel,
+    viewConfidenceReason: confidenceSummary.viewConfidenceReason,
     totalClickCount,
     replies,
     replyCount: replies.length,
@@ -709,9 +734,17 @@ export function assembleDashboardPayload(
   const openedEmails = computedEmails.filter(
     (e) => e.validOpenCount > 0 || e.totalClickCount > 0 || e.replyCount > 0
   ).length;
+  const confirmedOpenedEmails = computedEmails.filter((e) => e.viewConfidence === 'confirmed').length;
+  const likelyOpenedEmails = computedEmails.filter((e) => e.viewConfidence === 'likely').length;
+  const autoOnlyOpenedEmails = computedEmails.filter((e) => e.viewConfidence === 'auto').length;
+  const realOpenedEmails = confirmedOpenedEmails + likelyOpenedEmails;
+
   const clickedEmails = computedEmails.filter((e) => e.totalClickCount > 0).length;
   const repliedEmails = computedEmails.filter((e) => e.replyCount > 0).length;
   const totalViews = computedEmails.reduce((sum, e) => sum + e.validOpenCount, 0);
+  const confirmedViews = computedEmails.reduce((sum, e) => sum + e.confirmedOpenCount, 0);
+  const likelyViews = computedEmails.reduce((sum, e) => sum + e.likelyOpenCount, 0);
+  const autoPreloadViews = computedEmails.reduce((sum, e) => sum + e.autoPreloadCount, 0);
   const proxyViews = computedEmails.reduce((sum, e) => sum + e.proxyOpenCount, 0);
   const totalClicks = computedEmails.reduce((sum, e) => sum + e.totalClickCount, 0);
 
@@ -724,7 +757,14 @@ export function assembleDashboardPayload(
     deliveryRate,
     openedEmails,
     openRate: totalTracked > 0 ? Math.round((openedEmails / totalTracked) * 1000) / 10 : 0,
+    confirmedOpenedEmails,
+    likelyOpenedEmails,
+    autoOnlyOpenedEmails,
+    realOpenRate: totalTracked > 0 ? Math.round((realOpenedEmails / totalTracked) * 1000) / 10 : 0,
     totalViews,
+    confirmedViews,
+    likelyViews,
+    autoPreloadViews,
     proxyViews,
     clickedEmails,
     totalClicks,
@@ -768,7 +808,7 @@ export function assembleDashboardPayload(
   }
 
   const recentActivity: ActivityItem[] = [];
-  for (const email of emails) {
+  for (const email of computedEmails) {
     for (const o of email.opens) {
       if (o.isSelfPreview) continue;
       recentActivity.push({
@@ -783,6 +823,8 @@ export function assembleDashboardPayload(
         device: o.device,
         isProxy: o.isProxy,
         isTest: o.isTest,
+        viewConfidence: o.confidence,
+        viewConfidenceReason: o.confidenceReason,
       });
     }
     for (const l of email.links) {
@@ -797,6 +839,8 @@ export function assembleDashboardPayload(
           timestamp: c.timestamp,
           client: c.client,
           device: c.device,
+          viewConfidence: 'confirmed',
+          viewConfidenceReason: 'Recipient clicked a tracked link',
           linkLabel: l.label,
           destinationUrl: l.destinationUrl,
         });
@@ -872,7 +916,11 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
     'Bounce Code',
     'Bounce Reason',
     'Status',
+    'View Confidence',
     'Views',
+    'Confirmed Direct Views',
+    'Likely Proxy Views',
+    'Auto-Preload Views (Apple/Proxy)',
     'Unique Viewers',
     'Image Proxy Opens',
     'Link Clicks',
@@ -898,7 +946,11 @@ export function downloadEmailsCsv(emails: TrackedEmailComputed[]): void {
       e.delivery.bounce?.smtpCode || '',
       e.delivery.bounce?.reason || '',
       e.status,
+      e.viewConfidenceLabel,
       e.validOpenCount,
+      e.confirmedOpenCount,
+      e.likelyOpenCount,
+      e.autoPreloadCount,
       e.uniqueViewerCount,
       e.proxyOpenCount,
       e.totalClickCount,

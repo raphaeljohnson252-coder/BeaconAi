@@ -442,18 +442,49 @@ export function parseUserAgent(uaRaw: string): { client: string; device: DeviceC
   const ua = uaRaw || '';
   const lower = ua.toLowerCase();
 
-  if (lower.includes('googleimageproxy')) {
+  if (lower.includes('googleimageproxy') || lower.includes('ggpht.com')) {
     return { client: 'Gmail Image Proxy', device: 'Proxy', isProxy: true };
   }
-  if (
+  if (lower.includes('yahoomailproxy')) {
+    return { client: 'Yahoo Mail Proxy', device: 'Proxy', isProxy: true };
+  }
+  const hasRealBrowserToken =
+    lower.includes('chrome/') ||
+    lower.includes('crios/') ||
+    lower.includes('firefox/') ||
+    lower.includes('fxios/') ||
+    lower.includes('safari/') ||
+    lower.includes('edg/') ||
+    lower.includes('edgios/') ||
+    lower.includes('opr/') ||
+    lower.includes('opera');
+  const isBareAppleMpp =
     lower.includes('mozilla/5.0') &&
     !lower.includes('chrome') &&
     !lower.includes('firefox') &&
     !lower.includes('safari') &&
     !lower.includes('edg') &&
-    ua.trim().length <= 16
-  ) {
+    ua.trim().length <= 16;
+  const isWebkitAppleMpp =
+    lower.includes('mozilla/5.0') &&
+    lower.includes('applewebkit/') &&
+    lower.includes('khtml, like gecko') &&
+    !hasRealBrowserToken &&
+    !lower.includes('iphone') &&
+    !lower.includes('ipad') &&
+    !lower.includes('android') &&
+    !lower.includes('outlook') &&
+    !lower.includes('msoffice');
+  if (isBareAppleMpp || isWebkitAppleMpp || lower.includes('apple-mail-privacy')) {
     return { client: 'Apple Mail Privacy Proxy', device: 'Proxy', isProxy: true };
+  }
+  if (
+    lower.includes('imageproxy') ||
+    lower.includes('mailproxy') ||
+    lower.includes('camo asset proxy') ||
+    (lower.includes('outlook') && lower.includes('proxy'))
+  ) {
+    return { client: 'Mail Image Proxy', device: 'Proxy', isProxy: true };
   }
   if (lower.includes('applemail') || lower.includes('cfnetwork')) {
     return { client: 'Apple Mail', device: 'Desktop', isProxy: false };
@@ -463,9 +494,6 @@ export function parseUserAgent(uaRaw: string): { client: string; device: DeviceC
   }
   if (lower.includes('thunderbird')) {
     return { client: 'Mozilla Thunderbird', device: 'Desktop', isProxy: false };
-  }
-  if (lower.includes('yahoomailproxy')) {
-    return { client: 'Yahoo Mail Proxy', device: 'Proxy', isProxy: true };
   }
   if (lower.includes('iphone') || lower.includes('ipad')) {
     return { client: 'iOS Mail / Safari', device: 'Mobile', isProxy: false };

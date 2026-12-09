@@ -16,9 +16,10 @@ import {
   X,
   Zap,
 } from 'lucide-react';
-import type { TrackedEmailComputed } from '../types';
+import type { OpenViewConfidence, TrackedEmailComputed } from '../types';
 import type { PixelFreeThreadMessage } from '../lib/gmailReplies';
 import { copyToClipboard, formatExactTimestamp, formatSourceLabel } from '../lib/format';
+import { getOpenConfidenceBadgeMeta } from '../lib/viewConfidence';
 
 interface EmailDetailDrawerProps {
   email: TrackedEmailComputed | null;
@@ -121,6 +122,8 @@ export function EmailDetailDrawer({
           isProxy: o.isProxy,
           isSelfPreview: o.isSelfPreview,
           isTest: o.isTest,
+          confidence: o.confidence as OpenViewConfidence | undefined,
+          confidenceReason: o.confidenceReason,
           label: '',
           snippet: '',
         })),
@@ -134,6 +137,8 @@ export function EmailDetailDrawer({
             isProxy: false,
             isSelfPreview: false,
             isTest: false,
+            confidence: 'confirmed' as OpenViewConfidence | undefined,
+            confidenceReason: 'Recipient clicked a tracked link (verified human action)',
             label: l.label || l.destinationUrl,
             snippet: '',
           }))
@@ -147,6 +152,8 @@ export function EmailDetailDrawer({
           isProxy: false,
           isSelfPreview: false,
           isTest: false,
+          confidence: 'confirmed' as OpenViewConfidence | undefined,
+          confidenceReason: 'Recipient replied directly to this thread',
           label: r.fromName || r.fromEmail,
           snippet: r.snippet,
         })),
@@ -166,6 +173,8 @@ export function EmailDetailDrawer({
                 isProxy: false,
                 isSelfPreview: false,
                 isTest: false,
+                confidence: undefined as OpenViewConfidence | undefined,
+                confidenceReason: undefined as string | undefined,
                 label: email.delivery.bounce.reason,
                 snippet: email.delivery.bounce.snippet,
               },
@@ -290,6 +299,54 @@ export function EmailDetailDrawer({
                   )}
                 </div>
               ) : null}
+
+              {/* Viewer Confidence Diagnostic Strip */}
+              {email.viewConfidence !== 'none' && (
+                <div
+                  className={`rounded-lg border px-4 py-3 text-xs space-y-1.5 ${
+                    email.viewConfidence === 'confirmed'
+                      ? 'bg-emerald-50/75 dark:bg-emerald-950/25 border-emerald-200/80 dark:border-emerald-800/60'
+                      : email.viewConfidence === 'likely'
+                        ? 'bg-blue-50/75 dark:bg-blue-950/25 border-blue-200/80 dark:border-blue-800/60'
+                        : 'bg-amber-50/80 dark:bg-amber-950/30 border-amber-200/80 dark:border-amber-800/60'
+                  }`}
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 font-semibold ${
+                        email.viewConfidence === 'confirmed'
+                          ? 'text-emerald-800 dark:text-emerald-300'
+                          : email.viewConfidence === 'likely'
+                            ? 'text-blue-800 dark:text-blue-300'
+                            : 'text-amber-900 dark:text-amber-300'
+                      }`}
+                    >
+                      {email.viewConfidence === 'confirmed' ? (
+                        <ShieldCheck className="w-4 h-4 shrink-0" />
+                      ) : email.viewConfidence === 'likely' ? (
+                        <Eye className="w-4 h-4 shrink-0" />
+                      ) : (
+                        <AlertTriangle className="w-4 h-4 shrink-0" />
+                      )}
+                      {email.viewConfidenceLabel}
+                    </span>
+                    {email.validOpenCount > 0 && (
+                      <span className="font-mono text-[11px] tabular-nums text-slate-600 dark:text-slate-300">
+                        {[
+                          email.confirmedOpenCount > 0 ? `${email.confirmedOpenCount} direct` : null,
+                          email.likelyOpenCount > 0 ? `${email.likelyOpenCount} likely` : null,
+                          email.autoPreloadCount > 0 ? `${email.autoPreloadCount} auto` : null,
+                        ]
+                          .filter(Boolean)
+                          .join(' · ')}
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-700 dark:text-slate-300 leading-relaxed">
+                    {email.viewConfidenceReason}
+                  </p>
+                </div>
+              )}
 
               {/* 4-Metric Strip */}
               <div className="grid grid-cols-4 divide-x divide-slate-200/80 dark:divide-slate-800/90 border border-slate-200/90 dark:border-slate-800 bg-slate-50/40 dark:bg-slate-950/35 rounded-xl overflow-hidden">
@@ -514,84 +571,109 @@ export function EmailDetailDrawer({
                   </p>
                 ) : (
                   <ul className="divide-y divide-slate-200 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
-                    {timeline.map((ev) => (
-                      <li key={ev.id} className="p-3 flex items-start justify-between gap-3">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs">
-                            {ev.kind === 'rate_limit' ? (
-                              <AlertOctagon className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                            ) : ev.kind === 'bounce' ? (
-                              <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                            ) : ev.kind === 'reply' ? (
-                              <CornerUpLeft className="w-3.5 h-3.5 text-violet-700 dark:text-violet-400 shrink-0" />
-                            ) : ev.kind === 'click' ? (
-                              <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
-                            ) : (
-                              <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                    {timeline.map((ev) => {
+                      const openMeta =
+                        ev.kind === 'open'
+                          ? getOpenConfidenceBadgeMeta(ev.confidence, ev.client)
+                          : null;
+                      return (
+                        <li key={ev.id} className="p-3 flex items-start justify-between gap-3">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-xs">
+                              {ev.kind === 'rate_limit' ? (
+                                <AlertOctagon className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                              ) : ev.kind === 'bounce' ? (
+                                <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                              ) : ev.kind === 'reply' ? (
+                                <CornerUpLeft className="w-3.5 h-3.5 text-violet-700 dark:text-violet-400 shrink-0" />
+                              ) : ev.kind === 'click' ? (
+                                <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                              ) : openMeta?.tone === 'amber' ? (
+                                <Eye className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                              ) : openMeta?.tone === 'blue' ? (
+                                <Eye className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                              ) : openMeta?.tone === 'slate' ? (
+                                <Eye className="w-3.5 h-3.5 text-slate-400 dark:text-slate-500 shrink-0" />
+                              ) : (
+                                <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                              )}
+                              <span className="font-medium text-slate-900 dark:text-slate-100">
+                                {ev.kind === 'rate_limit'
+                                  ? 'Gmail sending limit reached'
+                                  : ev.kind === 'bounce'
+                                    ? ev.label
+                                    : ev.kind === 'reply'
+                                      ? `Replied by ${ev.label}`
+                                      : ev.kind === 'click'
+                                        ? `Clicked: ${ev.label}`
+                                        : openMeta?.tone === 'amber'
+                                          ? 'Auto-preloaded image'
+                                          : 'Opened email'}
+                              </span>
+                            </div>
+                            {(ev.kind === 'reply' || ev.kind === 'bounce' || ev.kind === 'rate_limit') && ev.snippet && (
+                              <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
+                                “{ev.snippet}”
+                              </p>
                             )}
-                            <span className="font-medium text-slate-900 dark:text-slate-100">
-                              {ev.kind === 'rate_limit'
-                                ? 'Gmail sending limit reached'
-                                : ev.kind === 'bounce'
-                                  ? ev.label
-                                  : ev.kind === 'reply'
-                                    ? `Replied by ${ev.label}`
-                                    : ev.kind === 'click'
-                                      ? `Clicked: ${ev.label}`
-                                      : 'Opened email'}
+                            <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                              {openMeta ? (
+                                <>
+                                  <span
+                                    title={ev.confidenceReason}
+                                    className={`font-medium ${
+                                      openMeta.tone === 'emerald'
+                                        ? 'text-emerald-700 dark:text-emerald-400'
+                                        : openMeta.tone === 'blue'
+                                          ? 'text-blue-700 dark:text-blue-400'
+                                          : openMeta.tone === 'amber'
+                                            ? 'text-amber-700 dark:text-amber-400'
+                                            : 'text-slate-500 dark:text-slate-400'
+                                    }`}
+                                  >
+                                    {openMeta.label}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                </>
+                              ) : ev.kind === 'click' || ev.kind === 'reply' ? (
+                                <>
+                                  <span
+                                    title={ev.confidenceReason}
+                                    className="font-medium text-emerald-700 dark:text-emerald-400"
+                                  >
+                                    Confirmed client
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                </>
+                              ) : null}
+                              <span>{ev.kind === 'reply' ? 'Gmail Reply' : ev.client}</span>
+                              {ev.kind !== 'reply' && ev.kind !== 'bounce' && ev.kind !== 'rate_limit' && (
+                                <>
+                                  <span aria-hidden="true">·</span>
+                                  <span>{ev.device}</span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                          <div className="flex flex-col items-end gap-1 shrink-0">
+                            <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
+                              {formatExactTimestamp(ev.timestamp)}
                             </span>
-                          </div>
-                          {(ev.kind === 'reply' || ev.kind === 'bounce' || ev.kind === 'rate_limit') && ev.snippet && (
-                            <p className="mt-1 text-[11px] text-slate-600 dark:text-slate-300 line-clamp-2">
-                              “{ev.snippet}”
-                            </p>
-                          )}
-                          <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
-                            <span>{ev.kind === 'reply' ? 'Gmail Reply' : ev.client}</span>
-                            {ev.kind !== 'reply' && ev.kind !== 'bounce' && ev.kind !== 'rate_limit' && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span>{ev.device}</span>
-                              </>
-                            )}
-                            {ev.isProxy && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-amber-700 dark:text-amber-400">Image proxy</span>
-                              </>
-                            )}
-                            {ev.isSelfPreview && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-slate-500 dark:text-slate-400">Filtered self-view</span>
-                              </>
-                            )}
-                            {ev.isTest && (
-                              <>
-                                <span aria-hidden="true">·</span>
-                                <span className="text-slate-600 dark:text-slate-300">Test event</span>
-                              </>
+                            {(ev.kind === 'open' || ev.kind === 'click') && !ev.isSelfPreview && (
+                              <button
+                                type="button"
+                                disabled={dismissingEventId === ev.id}
+                                onClick={() => void handleDismissEvent(ev.id)}
+                                title="Remove this event so your own open doesn't count as a recipient view"
+                                className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
+                              >
+                                {dismissingEventId === ev.id ? 'Removing...' : 'That was me'}
+                              </button>
                             )}
                           </div>
-                        </div>
-                        <div className="flex flex-col items-end gap-1 shrink-0">
-                          <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap">
-                            {formatExactTimestamp(ev.timestamp)}
-                          </span>
-                          {(ev.kind === 'open' || ev.kind === 'click') && !ev.isSelfPreview && (
-                            <button
-                              type="button"
-                              disabled={dismissingEventId === ev.id}
-                              onClick={() => void handleDismissEvent(ev.id)}
-                              title="Remove this event so your own open doesn't count as a recipient view"
-                              className="text-[11px] font-medium text-slate-500 dark:text-slate-400 hover:text-red-700 dark:hover:text-red-400 transition-colors disabled:opacity-50 whitespace-nowrap cursor-pointer"
-                            >
-                              {dismissingEventId === ev.id ? 'Removing...' : 'That was me'}
-                            </button>
-                          )}
-                        </div>
-                      </li>
-                    ))}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
               </div>

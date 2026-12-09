@@ -22,6 +22,7 @@ import {
 import { FIREBASE_PROJECT_ID } from '../firebase';
 import type { DashboardPayload, GmailQuotaStatus, WorkShift } from '../types';
 import { formatRelativeTime } from '../lib/format';
+import { getOpenConfidenceBadgeMeta } from '../lib/viewConfidence';
 import { DailyWaveChart } from './DailyWaveChart';
 import { DailyGoalCard } from './DailyGoalCard';
 import { ShiftAnalyticsCard } from './ShiftAnalyticsCard';
@@ -72,6 +73,7 @@ export function OverviewView({
   onExportCsv,
 }: OverviewViewProps) {
   const [togglingSafeMode, setTogglingSafeMode] = useState(false);
+  const [activityFilter, setActivityFilter] = useState<'all' | 'real'>('all');
   const { metrics, dailySeries, recentActivity } = data;
   const safeMode = data.config.safeNoPixelMode;
   const usingSharedHost = !safeMode && isSharedVercelHost(data.config.effectiveBaseUrl);
@@ -84,8 +86,15 @@ export function OverviewView({
       e.replyCount === 0 &&
       e.delivery.status !== 'bounced' &&
       e.delivery.status !== 'rate_limited' &&
-      (e.totalClickCount > 0 || e.validOpenCount >= 2)
+      (e.totalClickCount > 0 || e.confirmedOpenCount + e.likelyOpenCount >= 2)
   ).length;
+  const autoActivityCount = recentActivity.filter(
+    (item) => item.type === 'open' && item.viewConfidence === 'auto'
+  ).length;
+  const filteredActivity =
+    activityFilter === 'real'
+      ? recentActivity.filter((item) => !(item.type === 'open' && item.viewConfidence === 'auto'))
+      : recentActivity;
 
   async function handleSwitchMode(enableSafe: boolean) {
     if (togglingSafeMode || enableSafe === safeMode) return;
@@ -249,15 +258,17 @@ export function OverviewView({
             <div className="relative z-10 flex items-center justify-between gap-2">
               <p className="text-xs font-medium text-slate-500 dark:text-slate-400">Unique opens</p>
               <span
-                className="text-[11px] font-mono tabular-nums text-slate-400 dark:text-slate-500"
+                className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400"
                 title={
-                  metrics.proxyViews > 0
-                    ? `${Math.max(0, metrics.totalViews - metrics.proxyViews)} direct opens, ${metrics.proxyViews} via Gmail/Apple image proxy`
+                  metrics.openedEmails > 0
+                    ? `${metrics.confirmedOpenedEmails} confirmed client · ${metrics.likelyOpenedEmails} likely client · ${metrics.autoOnlyOpenedEmails} auto-view only (${metrics.realOpenRate.toFixed(1)}% real client open rate)`
                     : `${metrics.totalViews} total views`
                 }
               >
-                {metrics.proxyViews > 0
-                  ? `${Math.max(0, metrics.totalViews - metrics.proxyViews)} direct · ${metrics.proxyViews} proxy`
+                {metrics.openedEmails > 0
+                  ? `${metrics.confirmedOpenedEmails + metrics.likelyOpenedEmails} real${
+                      metrics.autoOnlyOpenedEmails > 0 ? ` · ${metrics.autoOnlyOpenedEmails} auto` : ''
+                    }`
                   : `${metrics.totalViews} views`}
               </span>
             </div>
@@ -268,6 +279,11 @@ export function OverviewView({
               <span className="text-xs font-medium text-emerald-700 dark:text-emerald-400 font-mono tabular-nums">
                 <AnimatedCounter value={metrics.openRate} decimals={1} suffix="%" />
               </span>
+              {metrics.autoOnlyOpenedEmails > 0 && (
+                <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400">
+                  ({metrics.realOpenRate.toFixed(1)}% real)
+                </span>
+              )}
             </div>
             <div className="relative z-10 mt-3 h-1 w-full bg-slate-100 dark:bg-slate-800 rounded-full overflow-hidden">
               <motion.div
@@ -277,6 +293,25 @@ export function OverviewView({
                 className="h-full w-full origin-left bg-emerald-600 dark:bg-emerald-400"
               />
             </div>
+            {metrics.openedEmails > 0 && (
+              <p className="relative z-10 mt-2 text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 truncate">
+                <span className="text-emerald-700 dark:text-emerald-400">
+                  {metrics.confirmedOpenedEmails} confirmed
+                </span>
+                {' · '}
+                <span className="text-blue-700 dark:text-blue-400">
+                  {metrics.likelyOpenedEmails} likely
+                </span>
+                {metrics.autoOnlyOpenedEmails > 0 && (
+                  <>
+                    {' · '}
+                    <span className="text-amber-700 dark:text-amber-400">
+                      {metrics.autoOnlyOpenedEmails} auto
+                    </span>
+                  </>
+                )}
+              </p>
+            )}
           </button>
 
           {/* 3. Replies Received */}
@@ -452,21 +487,60 @@ export function OverviewView({
           transition={{ duration: 0.28, delay: 0.09, ease: [0.16, 1, 0.3, 1] }}
           className="lg:col-span-7 surface-card rounded-2xl overflow-hidden"
         >
-          <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex items-center justify-between gap-3">
+          <div className="px-5 py-3.5 border-b border-slate-200/80 dark:border-slate-800/80 flex flex-wrap items-center justify-between gap-3">
             <div>
               <h2 className="text-sm font-semibold text-slate-900 dark:text-white">Recent activity</h2>
               <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
                 Live opens, clicks, replies, and bounce alerts
               </p>
             </div>
-            <button
-              type="button"
-              onClick={() => onNavigate('emails')}
-              className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              All emails
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-3">
+              {recentActivity.length > 0 && (
+                <div
+                  role="group"
+                  aria-label="Filter activity by confidence"
+                  className="inline-flex items-center p-0.5 bg-slate-100 dark:bg-slate-800/90 border border-slate-200/80 dark:border-slate-700/80 rounded-lg"
+                >
+                  <button
+                    type="button"
+                    aria-pressed={activityFilter === 'all'}
+                    onClick={() => setActivityFilter('all')}
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      activityFilter === 'all'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    All
+                  </button>
+                  <button
+                    type="button"
+                    aria-pressed={activityFilter === 'real'}
+                    onClick={() => setActivityFilter('real')}
+                    title={
+                      autoActivityCount > 0
+                        ? `Hide ${autoActivityCount} Apple / proxy auto-preloads`
+                        : 'Show confirmed and likely client activity only'
+                    }
+                    className={`px-2 py-1 text-[11px] font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                      activityFilter === 'real'
+                        ? 'bg-white dark:bg-slate-900 text-slate-900 dark:text-white shadow-xs'
+                        : 'text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
+                    }`}
+                  >
+                    Real client
+                  </button>
+                </div>
+              )}
+              <button
+                type="button"
+                onClick={() => onNavigate('emails')}
+                className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:text-blue-800 dark:hover:text-blue-300 inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                All emails
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
 
           {recentActivity.length === 0 ? (
@@ -478,89 +552,144 @@ export function OverviewView({
                 Opens, link clicks, bounces, and replies appear here as soon as activity arrives.
               </p>
             </div>
+          ) : filteredActivity.length === 0 ? (
+            <div className="px-6 py-12 text-center">
+              <p className="text-sm font-medium text-slate-700 dark:text-slate-300">
+                Only auto-preloads in recent activity
+              </p>
+              <p className="mt-1 text-xs text-slate-500 dark:text-slate-400 max-w-sm mx-auto">
+                Recent opens were flagged as Apple Mail Privacy or instant proxy cache loads.
+              </p>
+              <button
+                type="button"
+                onClick={() => setActivityFilter('all')}
+                className="mt-3 text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              >
+                Show all activity ({recentActivity.length})
+              </button>
+            </div>
           ) : (
             <ul className="divide-y divide-slate-200/80 dark:divide-slate-800/80">
-              {recentActivity.slice(0, 10).map((item) => (
-                <li key={item.id}>
-                  <button
-                    type="button"
-                    onClick={() => onSelectEmail(item.emailId)}
-                    className="w-full text-left px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors duration-150 flex items-start justify-between gap-3 cursor-pointer"
-                  >
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 text-xs sm:text-sm">
-                        {item.type === 'rate_limit' ? (
-                          <AlertOctagon className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                        ) : item.type === 'bounce' ? (
-                          <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
-                        ) : item.type === 'reply' ? (
-                          <CornerUpLeft className="w-3.5 h-3.5 text-violet-700 dark:text-violet-400 shrink-0" />
-                        ) : item.type === 'click' ? (
-                          <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
-                        ) : (
-                          <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
-                        )}
-                        <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
-                          {item.type === 'reply' ? item.replyFrom || item.recipient : item.recipient}
-                        </span>
-                        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
-                        <span
-                          className={
-                            item.type === 'rate_limit' || item.type === 'bounce'
-                              ? 'text-red-600 dark:text-red-400 font-medium whitespace-nowrap'
-                              : item.type === 'reply'
-                                ? 'text-violet-700 dark:text-violet-400 font-medium whitespace-nowrap'
-                                : item.type === 'click'
-                                  ? 'text-blue-700 dark:text-blue-400 font-medium whitespace-nowrap'
-                                  : 'text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap'
-                          }
-                        >
-                          {item.type === 'rate_limit'
-                            ? `Limit hit${item.bounceCode ? ` (${item.bounceCode})` : ''}`
-                            : item.type === 'bounce'
-                              ? `Bounced${item.bounceCode ? ` (${item.bounceCode})` : ''}`
-                              : item.type === 'reply'
-                                ? 'Replied'
-                                : item.type === 'click'
-                                  ? 'Clicked'
-                                  : 'Opened'}
-                        </span>
+              {filteredActivity.slice(0, 10).map((item) => {
+                const openMeta =
+                  item.type === 'open'
+                    ? getOpenConfidenceBadgeMeta(item.viewConfidence, item.client)
+                    : null;
+                return (
+                  <li key={item.id}>
+                    <button
+                      type="button"
+                      onClick={() => onSelectEmail(item.emailId)}
+                      className="w-full text-left px-5 py-3 hover:bg-slate-50/90 dark:hover:bg-slate-800/50 transition-colors duration-150 flex items-start justify-between gap-3 cursor-pointer"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 text-xs sm:text-sm">
+                          {item.type === 'rate_limit' ? (
+                            <AlertOctagon className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                          ) : item.type === 'bounce' ? (
+                            <AlertTriangle className="w-3.5 h-3.5 text-red-600 dark:text-red-400 shrink-0" />
+                          ) : item.type === 'reply' ? (
+                            <CornerUpLeft className="w-3.5 h-3.5 text-violet-700 dark:text-violet-400 shrink-0" />
+                          ) : item.type === 'click' ? (
+                            <MousePointerClick className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                          ) : openMeta?.tone === 'amber' ? (
+                            <Eye className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" />
+                          ) : openMeta?.tone === 'blue' ? (
+                            <Eye className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400 shrink-0" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5 text-emerald-700 dark:text-emerald-400 shrink-0" />
+                          )}
+                          <span className="font-medium text-slate-900 dark:text-slate-100 truncate">
+                            {item.type === 'reply' ? item.replyFrom || item.recipient : item.recipient}
+                          </span>
+                          <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                          <span
+                            className={
+                              item.type === 'rate_limit' || item.type === 'bounce'
+                                ? 'text-red-600 dark:text-red-400 font-medium whitespace-nowrap'
+                                : item.type === 'reply'
+                                  ? 'text-violet-700 dark:text-violet-400 font-medium whitespace-nowrap'
+                                  : item.type === 'click'
+                                    ? 'text-blue-700 dark:text-blue-400 font-medium whitespace-nowrap'
+                                    : openMeta?.tone === 'amber'
+                                      ? 'text-amber-700 dark:text-amber-400 font-medium whitespace-nowrap'
+                                      : openMeta?.tone === 'blue'
+                                        ? 'text-blue-700 dark:text-blue-400 font-medium whitespace-nowrap'
+                                        : 'text-emerald-700 dark:text-emerald-400 font-medium whitespace-nowrap'
+                            }
+                          >
+                            {item.type === 'rate_limit'
+                              ? `Limit hit${item.bounceCode ? ` (${item.bounceCode})` : ''}`
+                              : item.type === 'bounce'
+                                ? `Bounced${item.bounceCode ? ` (${item.bounceCode})` : ''}`
+                                : item.type === 'reply'
+                                  ? 'Replied'
+                                  : item.type === 'click'
+                                    ? 'Clicked'
+                                    : openMeta?.tone === 'amber'
+                                      ? 'Auto-view'
+                                      : 'Opened'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
+                          {item.type === 'bounce' || item.type === 'rate_limit'
+                            ? item.bounceReason || item.subject
+                            : item.type === 'reply' && item.replySnippet
+                              ? `“${item.replySnippet}”`
+                              : `${item.subject}${item.linkLabel ? ` — ${item.linkLabel}` : ''}`}
+                        </p>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          {openMeta ? (
+                            <>
+                              <span
+                                title={item.viewConfidenceReason}
+                                className={`font-medium ${
+                                  openMeta.tone === 'emerald'
+                                    ? 'text-emerald-700 dark:text-emerald-400'
+                                    : openMeta.tone === 'blue'
+                                      ? 'text-blue-700 dark:text-blue-400'
+                                      : openMeta.tone === 'amber'
+                                        ? 'text-amber-700 dark:text-amber-400'
+                                        : 'text-slate-500 dark:text-slate-400'
+                                }`}
+                              >
+                                {openMeta.label}
+                              </span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          ) : item.type === 'click' || item.type === 'reply' ? (
+                            <>
+                              <span
+                                title={item.viewConfidenceReason}
+                                className="font-medium text-emerald-700 dark:text-emerald-400"
+                              >
+                                Confirmed client
+                              </span>
+                              <span aria-hidden="true">·</span>
+                            </>
+                          ) : null}
+                          <span>{item.client}</span>
+                          {item.type !== 'reply' && item.type !== 'bounce' && item.type !== 'rate_limit' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>{item.device}</span>
+                            </>
+                          )}
+                          {item.isTest && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span>Test</span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
-                        {item.type === 'bounce' || item.type === 'rate_limit'
-                          ? item.bounceReason || item.subject
-                          : item.type === 'reply' && item.replySnippet
-                            ? `“${item.replySnippet}”`
-                            : `${item.subject}${item.linkLabel ? ` — ${item.linkLabel}` : ''}`}
-                      </p>
-                      <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[11px] text-slate-500 dark:text-slate-400">
-                        <span>{item.client}</span>
-                        {item.type !== 'reply' && item.type !== 'bounce' && item.type !== 'rate_limit' && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>{item.device}</span>
-                          </>
-                        )}
-                        {item.isProxy && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span className="text-amber-700 dark:text-amber-400">Image proxy</span>
-                          </>
-                        )}
-                        {item.isTest && (
-                          <>
-                            <span aria-hidden="true">·</span>
-                            <span>Test</span>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                    <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 pt-0.5">
-                      {formatRelativeTime(item.timestamp)}
-                    </span>
-                  </button>
-                </li>
-              ))}
+                      <span className="text-[11px] font-mono tabular-nums text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0 pt-0.5">
+                        {formatRelativeTime(item.timestamp)}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           )}
         </motion.section>

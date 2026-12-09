@@ -7,6 +7,7 @@ import {
   Clock,
   Copy,
   Flame,
+  ShieldCheck,
   TrendingUp,
 } from 'lucide-react';
 import type { TrackedEmailComputed } from '../types';
@@ -76,9 +77,13 @@ export function InsightsView({
       if (email.delivery.status === 'not_sent') continue;
 
       if (email.replyCount === 0) {
-        // Hot lead: clicked a link OR opened 2+ times without replying
-        if (email.totalClickCount > 0 || email.validOpenCount >= 2) {
-          const score = email.totalClickCount * 5 + email.validOpenCount * 2;
+        const realOpenCount = email.confirmedOpenCount + email.likelyOpenCount;
+        // Hot lead: clicked a link OR 2+ confirmed/likely client opens (excludes Apple/proxy auto-preloads)
+        if (email.totalClickCount > 0 || realOpenCount >= 2) {
+          const score =
+            email.totalClickCount * 5 +
+            email.confirmedOpenCount * 3 +
+            email.likelyOpenCount * 2;
           hot.push({ email, score });
         } else {
           // Overdue follow-up: sent 3+ days ago with 0 replies
@@ -132,7 +137,7 @@ export function InsightsView({
         }
       }
       for (const ev of email.opens) {
-        if (ev.isSelfPreview || ev.isTest) continue;
+        if (ev.isSelfPreview || ev.isTest || ev.confidence === 'auto') continue;
         const h = getLagosHour(ev.timestamp);
         if (h !== null) buckets[h].opens += 1;
       }
@@ -278,7 +283,7 @@ export function InsightsView({
               <AnimatedCounter value={hotLeads.length} />
             </p>
             <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
-              2+ opens or link click, no reply yet
+              2+ real opens or link click, no reply yet
             </p>
           </button>
 
@@ -461,9 +466,11 @@ export function InsightsView({
                           ? 'text-red-600 dark:text-red-400'
                           : item.totalClickCount > 0
                             ? 'text-blue-700 dark:text-blue-400'
-                            : item.validOpenCount > 0
+                            : item.confirmedOpenCount + item.likelyOpenCount > 0
                               ? 'text-emerald-700 dark:text-emerald-400'
-                              : 'text-slate-500 dark:text-slate-400'
+                              : item.autoPreloadCount > 0
+                                ? 'text-amber-700 dark:text-amber-400'
+                                : 'text-slate-500 dark:text-slate-400'
                       }`}
                     >
                       {queueTab === 'bounced'
@@ -472,10 +479,34 @@ export function InsightsView({
                           : item.delivery.status === 'rate_limited'
                             ? 'Rate limited'
                             : 'Bounced'
-                        : `${item.validOpenCount} ${item.validOpenCount === 1 ? 'open' : 'opens'}${
-                            item.totalClickCount > 0 ? ` · ${item.totalClickCount} clicks` : ''
-                          }`}
+                        : item.confirmedOpenCount + item.likelyOpenCount > 0
+                          ? `${item.confirmedOpenCount + item.likelyOpenCount} real ${
+                              item.confirmedOpenCount + item.likelyOpenCount === 1 ? 'open' : 'opens'
+                            }${item.totalClickCount > 0 ? ` · ${item.totalClickCount} clicks` : ''}`
+                          : item.autoPreloadCount > 0
+                            ? `${item.autoPreloadCount} auto-view`
+                            : '0 opens'}
                     </span>
+                    {queueTab !== 'bounced' && item.viewConfidence !== 'none' && (
+                      <>
+                        <span className="text-slate-300 dark:text-slate-700" aria-hidden="true">·</span>
+                        <span
+                          title={item.viewConfidenceReason}
+                          className={`inline-flex items-center gap-1 text-[11px] font-medium whitespace-nowrap ${
+                            item.viewConfidence === 'confirmed'
+                              ? 'text-emerald-700 dark:text-emerald-400'
+                              : item.viewConfidence === 'likely'
+                                ? 'text-blue-700 dark:text-blue-400'
+                                : 'text-amber-700 dark:text-amber-400'
+                          }`}
+                        >
+                          {item.viewConfidence === 'confirmed' && (
+                            <ShieldCheck className="w-3 h-3 shrink-0" />
+                          )}
+                          {item.viewConfidenceLabel}
+                        </span>
+                      </>
+                    )}
                   </div>
                   <p className="mt-0.5 text-xs text-slate-600 dark:text-slate-300 truncate">
                     {item.subject}
